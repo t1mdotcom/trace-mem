@@ -18,19 +18,11 @@ final class SystemEnvironment: AppEnvironment {
         return s
     }()
 
-    /// Read at launch (no prompt) and after the prompt was answered.
-    private(set) var notificationPermission: NotificationPermission = .denied
     private var notificationPromptShown = false
     /// UNUserNotificationCenter raises an ObjC exception in a process without a bundle (harness, `swift run`).
     private let canNotify = Bundle.main.bundleIdentifier != nil
 
-    init(settingsUnreadable: Bool) {
-        self.settingsUnreadable = settingsUnreadable
-        if canNotify {
-            notificationPermission = .undetermined
-            Task { await refreshNotificationPermission() }
-        }
-    }
+    init(settingsUnreadable: Bool) { self.settingsUnreadable = settingsUnreadable }
 
     func resolveLocale(_ preferred: String?) async -> Locale { await Dictation.resolveLocale(preferred) }
 
@@ -60,12 +52,13 @@ final class SystemEnvironment: AppEnvironment {
         sound.play()
     }
 
-    private func refreshNotificationPermission() async {
-        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        switch status {
-        case .notDetermined: notificationPermission = .undetermined
-        case .authorized, .provisional, .ephemeral: notificationPermission = .granted
-        default: notificationPermission = .denied
+    /// Asks the system each time (no prompt), so a change in System Settings counts without a restart.
+    func currentNotificationPermission() async -> NotificationPermission {
+        guard canNotify else { return .denied }
+        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+        case .notDetermined: return .undetermined
+        case .authorized, .provisional, .ephemeral: return .granted
+        default: return .denied
         }
     }
 
@@ -80,11 +73,10 @@ final class SystemEnvironment: AppEnvironment {
             } catch {
                 Diag.error("notification permission: \(error)")
             }
-            await refreshNotificationPermission()
         }
     }
 
-    /// Only called with permission granted (V28); a failed delivery is logged, the HUD showed the reason anyway.
+    /// The controller checks the permission right before (V28); a failed delivery is logged, the HUD showed the reason.
     func notifyError(_ message: String) {
         guard canNotify else { return }
         let content = UNMutableNotificationContent()

@@ -66,8 +66,9 @@ enum SoundCue: Sendable { case start, stop }
     func open(_ url: URL)
     func save(_ settings: Settings) throws
     func play(_ cue: SoundCue)
-    /// Error notifications permission as last known; `.undetermined` until the user answered the system prompt.
-    var notificationPermission: NotificationPermission { get }
+    /// Error notifications permission as the system reports it right now (read without prompting, V30), so a
+    /// permission changed in System Settings counts without a restart.
+    func currentNotificationPermission() async -> NotificationPermission
     /// Shows the system prompt if the user has not answered it yet (V30: only when the user switches the option on,
     /// never at launch or during a failure).
     func requestNotificationPermission()
@@ -91,9 +92,7 @@ final class AppController {
         didSet {
             if oldValue.hotkey != settings.hotkey { matcher = HotkeyMatcher(binding: settings.hotkey) }
             persistSettings()
-            if !oldValue.errorNotifications, settings.errorNotifications, env.notificationPermission == .undetermined {
-                env.requestNotificationPermission() // V30: switched on in the menu, the one moment we ask
-            }
+            if !oldValue.errorNotifications, settings.errorNotifications { askForNotificationPermission() }
             onChange()
         }
     }
@@ -303,7 +302,22 @@ final class AppController {
         env.logError(message)
         status.fail(message)
         indicator.show(.failed(message))
-        if settings.errorNotifications, env.notificationPermission == .granted { env.notifyError(message) }
+        if settings.errorNotifications { notifyIfAllowed(message) }
+    }
+
+    /// V30: switched on in the menu, the one moment we may prompt, and only if the user never answered.
+    private func askForNotificationPermission() {
+        spawn { [unowned self] in
+            guard await env.currentNotificationPermission() == .undetermined, settings.errorNotifications else { return }
+            env.requestNotificationPermission()
+        }
+    }
+
+    /// V28: checks the permission right before posting; never prompts (V30).
+    private func notifyIfAllowed(_ message: String) {
+        spawn { [unowned self] in
+            if await env.currentNotificationPermission() == .granted { env.notifyError(message) }
+        }
     }
 
     /// V18: unreadable file → reason in the status line, dictation continues uncorrected.

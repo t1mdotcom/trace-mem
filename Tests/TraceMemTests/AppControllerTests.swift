@@ -134,7 +134,8 @@ private struct FakeError: LocalizedError {
     var saveError: Error?
     private(set) var played: [SoundCue] = []
     private(set) var notified: [String] = []
-    var notificationPermission: NotificationPermission = .undetermined
+    /// What System Settings currently says; tests change it to simulate the user flipping it outside the app.
+    var systemPermission: NotificationPermission = .undetermined
     /// What the user answers when the system prompt appears.
     var permissionAnswer: NotificationPermission = .granted
     private(set) var permissionRequests = 0
@@ -162,9 +163,10 @@ private struct FakeError: LocalizedError {
         saved.append(settings)
     }
     func play(_ cue: SoundCue) { played.append(cue) }
+    func currentNotificationPermission() async -> NotificationPermission { systemPermission }
     func requestNotificationPermission() {
         permissionRequests += 1
-        notificationPermission = permissionAnswer
+        systemPermission = permissionAnswer
     }
     func notifyError(_ message: String) { notified.append(message) }
     func logError(_ message: String) { errors.append(message) }
@@ -589,7 +591,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func failedTranscriptionShowsReasonOnHUD() async {
     let h = await Harness { $0.errorNotifications = true }
-    h.env.notificationPermission = .granted
+    h.env.systemPermission = .granted
     h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
     await h.dictate()
     #expect(h.indicator.states == [.listening, .transcribing, .failed("Transkription: Analyse abgebrochen")])
@@ -607,7 +609,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func notificationsCanBeTurnedOff() async {
     let h = await Harness { $0.errorNotifications = false }
-    h.env.notificationPermission = .granted
+    h.env.systemPermission = .granted
     h.dictation.startErrors = [FakeError("weg")]
     h.tap.pressOption()
     await h.controller.settle()
@@ -642,6 +644,7 @@ private struct FakeError: LocalizedError {
 @MainActor @Test func switchingNotificationsOnAsksOnceThenNotifies() async {
     let h = await Harness { $0.errorNotifications = false }
     h.controller.settings.errorNotifications = true // menu toggle
+    await h.controller.settle()
     #expect(h.env.permissionRequests == 1)
 
     h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
@@ -650,6 +653,7 @@ private struct FakeError: LocalizedError {
 
     h.controller.settings.errorNotifications = false
     h.controller.settings.errorNotifications = true
+    await h.controller.settle()
     #expect(h.env.permissionRequests == 1) // answered: never asked again
 }
 
@@ -657,11 +661,39 @@ private struct FakeError: LocalizedError {
     let h = await Harness { $0.errorNotifications = false }
     h.env.permissionAnswer = .denied
     h.controller.settings.errorNotifications = true
+    await h.controller.settle()
 
     h.dictation.stopResult = .failure(FakeError("kaputt"))
     await h.dictate()
     #expect(h.indicator.state == .failed("Transkription: kaputt"))
     #expect(h.env.notified.isEmpty)
+}
+
+/// Review #5: "Nicht erlauben" at the prompt, later allowed in System Settings while the app runs → notifications
+/// work without a restart, and switching the option off and on again reads the new state instead of prompting.
+/// Revoking it in System Settings stops them again. The controller must read the permission each time, not cache it.
+@MainActor @Test func permissionChangedInSystemSettingsCountsWithoutRestart() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.env.permissionAnswer = .denied
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1)
+
+    h.env.systemPermission = .granted // user allows it in System Settings
+    h.dictation.stopResult = .failure(FakeError("eins"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: eins"])
+
+    h.controller.settings.errorNotifications = false
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1) // granted now: no second prompt
+
+    h.env.systemPermission = .denied // revoked in System Settings
+    h.dictation.stopResult = .failure(FakeError("zwei"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: eins"])
+    #expect(h.indicator.state == .failed("Transkription: zwei"))
 }
 
 @MainActor @Test func soundsAreOffByDefaultAndMarkStartAndStopWhenOn() async {
