@@ -21,3 +21,14 @@ import Testing
     #expect(PanelPlacement.origin(savedTopLeft: CGPoint(x: 2600, y: 1400), size: size, visible: visible) == CGPoint(x: 980, y: 675))
     #expect(PanelPlacement.origin(savedTopLeft: CGPoint(x: -300, y: 50), size: size, visible: visible) == CGPoint(x: 0, y: 0))
 }
+
+/// Review #6: after a restart the panel has no screen yet; the remembered corner picks its display, the main one only
+/// when no display contains it.
+@Test func panelRestoresOnTheDisplayHoldingTheSavedCorner() {
+    let main = CGRect(x: 0, y: 0, width: 1440, height: 875)
+    let right = CGRect(x: 1440, y: -200, width: 2560, height: 1415)
+    #expect(PanelPlacement.screen(containing: CGPoint(x: 3000, y: 1215), screens: [main, right], main: main) == right)
+    #expect(PanelPlacement.screen(containing: CGPoint(x: 1000, y: 875), screens: [main, right], main: main) == main) // top edge
+    #expect(PanelPlacement.screen(containing: CGPoint(x: 5000, y: 300), screens: [main, right], main: main) == main)
+    #expect(PanelPlacement.screen(containing: nil, screens: [main, right], main: main) == main)
+}

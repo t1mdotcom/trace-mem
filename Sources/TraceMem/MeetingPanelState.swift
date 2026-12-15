@@ -80,6 +80,13 @@ enum MeetingPanelState: Equatable, Sendable {
 /// Where the movable meeting panel goes: the remembered top-left corner, kept fully on screen (display gone,
 /// resolution changed), else the top-right corner of the visible area.
 enum PanelPlacement {
+    /// Visible frame of the display holding the remembered top-left corner (edges included); the main display when
+    /// none does or nothing is remembered. After a restart the panel has no screen yet, so this picks it.
+    static func screen(containing topLeft: CGPoint?, screens: [CGRect], main: CGRect) -> CGRect {
+        guard let p = topLeft else { return main }
+        return screens.first { p.x >= $0.minX && p.x <= $0.maxX && p.y >= $0.minY && p.y <= $0.maxY } ?? main
+    }
+
     static func origin(savedTopLeft: CGPoint?, size: CGSize, visible: CGRect, inset: CGFloat = 12) -> CGPoint {
         let topLeft = savedTopLeft ?? CGPoint(x: visible.maxX - size.width - inset, y: visible.maxY - inset)
         let x = min(max(topLeft.x, visible.minX), visible.maxX - size.width)

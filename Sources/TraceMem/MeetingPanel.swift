@@ -350,8 +350,9 @@ final class MeetingPanel: MeetingIndicator {
     private func present(reduceMotion: Bool) {
         root.layoutSubtreeIfNeeded()
         let size = root.fittingSize
-        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let saved = (defaults.array(forKey: Self.positionKey) as? [Double]).flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
+        let main = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = PanelPlacement.screen(containing: saved, screens: NSScreen.screens.map(\.visibleFrame), main: main)
         let origin = PanelPlacement.origin(savedTopLeft: saved, size: size, visible: visible)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         if reduceMotion {
