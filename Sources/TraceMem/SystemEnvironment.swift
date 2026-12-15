@@ -50,6 +50,8 @@ final class SystemEnvironment: AppEnvironment {
 
     /// Asks for permission the first time; a denied or failed request is logged, the HUD showed the reason anyway.
     func notifyError(_ message: String) {
+        // UNUserNotificationCenter raises an ObjC exception in a process without a bundle (harness, `swift run`).
+        guard Bundle.main.bundleIdentifier != nil else { return }
         Task {
             let center = UNUserNotificationCenter.current()
             do {
