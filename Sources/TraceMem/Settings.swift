@@ -26,8 +26,9 @@ struct Settings: Codable, Equatable, Sendable {
     var inputDeviceName: String? = nil
     /// Short sound when a recording starts and stops. Off unless the user turns it on.
     var feedbackSounds: Bool = false
-    /// System notification when an action fails (the menu bar may be hidden).
-    var errorNotifications: Bool = true
+    /// System notification when an action fails (the menu bar may be hidden). Off unless the user turns it on;
+    /// switching it on asks for the permission (V30).
+    var errorNotifications: Bool = false
 
     static let url: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

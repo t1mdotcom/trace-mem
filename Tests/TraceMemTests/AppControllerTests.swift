@@ -588,7 +588,7 @@ private struct FakeError: LocalizedError {
 // MARK: V28: feedback without the menu (HUD, sounds, notifications)
 
 @MainActor @Test func failedTranscriptionShowsReasonOnHUD() async {
-    let h = await Harness()
+    let h = await Harness { $0.errorNotifications = true }
     h.env.notificationPermission = .granted
     h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
     await h.dictate()

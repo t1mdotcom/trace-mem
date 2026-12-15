@@ -112,7 +112,7 @@ Alles läuft über das Menubar-Icon (Wellenform):
 - **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
 - **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
 - **Wörterbuch bearbeiten…**: öffnet `vocabulary.txt` im Standard-Editor, legt die Datei beim ersten Mal mit Anleitung an.
-- **Töne bei Start und Stopp**, **Mitteilung bei Fehlern**: kurzer Systemton beim Start und Ende einer Aufnahme bzw. eine macOS-Mitteilung, wenn etwas schiefgeht. Der Ton ist anfangs aus, die Mitteilung an; beides lässt sich hier umschalten. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option hier einschaltet, nie beim Start und nie mitten in einem Fehler. Ohne Erlaubnis steht ein Fehler nur im Panel.
+- **Töne bei Start und Stopp**, **Mitteilung bei Fehlern**: kurzer Systemton beim Start und Ende einer Aufnahme bzw. eine macOS-Mitteilung, wenn etwas schiefgeht. Beides ist anfangs aus und lässt sich hier einschalten. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option hier einschaltet, nie beim Start und nie mitten in einem Fehler. Ohne Erlaubnis steht ein Fehler nur im Panel.
 - **Berechtigungen**: Häkchen wenn erteilt, sonst Klick zum Anfordern. Die Systemaudio-Freigabe lässt sich nicht abfragen und ist nur ein Link in die Systemeinstellungen.
 - **Meetings-Ordner öffnen**, **Log öffnen**, Versionsnummer, **Beenden**.
 
@@ -133,7 +133,7 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
   "inputDeviceUID": null,
   "inputDeviceName": null,
   "feedbackSounds": false,
-  "errorNotifications": true
+  "errorNotifications": false
 }
 ```
 
@@ -143,7 +143,7 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
 - `locale`: z. B. `de-DE` oder `en-US`. `null` nimmt die Systemsprache.
 - `hotkey.keyCode`: macOS Virtual Keycode, `modifiers`: CGEventFlags-Maske.
 - `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
-- `feedbackSounds`: Töne bei Start/Stopp, Standard `false`. `errorNotifications`: Mitteilung bei Fehlern, Standard `true`.
+- `feedbackSounds`, `errorNotifications`: Töne bei Start/Stopp und Mitteilung bei Fehlern, Standard `false`.
 
 Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 

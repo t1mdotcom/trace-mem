@@ -30,23 +30,22 @@ private func tmpURL() -> URL {
     #expect(l.settings.inputDeviceUID == "usb-1")
     #expect(l.settings.hotkey == HotkeyBinding(keyCode: 14, modifiers: 1966080, isModifierKey: false, mode: .toggle))
     #expect(l.settings.cleanupTimeoutMs == 3000)
-    #expect(!l.settings.feedbackSounds) // added in T30, default off
-    #expect(l.settings.errorNotifications) // added in T30, default on
+    #expect(!l.settings.feedbackSounds && !l.settings.errorNotifications) // added in T30, both default off
 }
 
-/// A value the user set explicitly survives the default change (sounds off by default since T30).
-@Test func explicitFeedbackSoundsIsKept() throws {
+/// Values the user set explicitly survive the default change (sounds and notifications off by default).
+@Test func explicitFeedbackSwitchesAreKept() throws {
     let tmp = tmpURL()
-    try #"{"provider":"apple","feedbackSounds":true}"#.write(to: tmp, atomically: true, encoding: .utf8)
+    try #"{"provider":"apple","feedbackSounds":true,"errorNotifications":true}"#.write(to: tmp, atomically: true, encoding: .utf8)
     let l = Settings.load(from: tmp)
-    #expect(l.settings.feedbackSounds && l.warning == nil)
+    #expect(l.settings.feedbackSounds && l.settings.errorNotifications && l.warning == nil)
 }
 
 @Test func feedbackSwitchesRoundTrip() throws {
     let tmp = tmpURL()
     var s = Settings()
     s.feedbackSounds = true
-    s.errorNotifications = false
+    s.errorNotifications = true
     try s.save(to: tmp)
     let l = Settings.load(from: tmp)
     #expect(l.settings == s && l.warning == nil)
