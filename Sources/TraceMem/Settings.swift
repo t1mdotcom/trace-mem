@@ -24,8 +24,8 @@ struct Settings: Codable, Equatable, Sendable {
     var inputDeviceUID: String? = nil
     /// Display name of `inputDeviceUID`, so the menu can name it while unplugged.
     var inputDeviceName: String? = nil
-    /// Short sound when a recording starts and stops.
-    var feedbackSounds: Bool = true
+    /// Short sound when a recording starts and stops. Off unless the user turns it on.
+    var feedbackSounds: Bool = false
     /// System notification when an action fails (the menu bar may be hidden).
     var errorNotifications: Bool = true
 

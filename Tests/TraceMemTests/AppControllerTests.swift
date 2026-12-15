@@ -605,14 +605,14 @@ private struct FakeError: LocalizedError {
     #expect(h.env.notified.isEmpty)
 }
 
-@MainActor @Test func soundsMarkStartAndStopUnlessOff() async {
-    let on = await Harness()
+@MainActor @Test func soundsAreOffByDefaultAndMarkStartAndStopWhenOn() async {
+    let byDefault = await Harness()
+    await byDefault.dictate()
+    #expect(byDefault.env.played.isEmpty)
+
+    let on = await Harness { $0.feedbackSounds = true }
     await on.dictate()
     #expect(on.env.played == [.start, .stop])
-
-    let off = await Harness { $0.feedbackSounds = false }
-    await off.dictate()
-    #expect(off.env.played.isEmpty)
 }
 
 @MainActor @Test func nextPressDuringLingerStartsAFreshRecording() async {
