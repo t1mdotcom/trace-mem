@@ -110,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meeting.onWarning = { [unowned self] msg in status.notice = msg } // nil clears
         hotkey.onStart = { [unowned self] in startRecording() }
         hotkey.onStop = { [unowned self] in stopRecording() }
+        hotkey.onCancel = { [unowned self] in cancelRecording() }
+        hotkey.isRecording = { [unowned self] in status.phase == .recording }
         refreshPermissions()
 
         // Debug/automation hook: `notifyutil -p dev.theinemann.trace-mem.meeting` toggles meeting mode.
@@ -154,7 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         indicator.show(status: "…", level: { [unowned self] in dictation.level })
         startTask = Task { [unowned self] in
             do { try await dictation.start(locale: await Dictation.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID) }
-            catch { fail("Aufnahme: \(error.localizedDescription)"); indicator.hide() }
+            catch {
+                startTask = nil // V19: a failed start must not keep blocking the next one
+                fail("Aufnahme: \(error.localizedDescription)")
+                indicator.hide()
+            }
         }
     }
 
@@ -182,6 +188,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 indicator.hide()
                 fail("Transkription: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// V20: the modifier-only hotkey was part of a key combo (⌥L = @) → discard the recording, ⊥ inject.
+    private func cancelRecording() {
+        guard status.phase == .recording else { return }
+        status.phase = .transcribing
+        Task { [unowned self] in
+            await startTask?.value
+            startTask = nil
+            await dictation.cancel()
+            indicator.hide()
+            if status.phase == .transcribing { status.phase = .idle }
         }
     }
 

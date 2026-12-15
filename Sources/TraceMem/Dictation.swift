@@ -108,6 +108,15 @@ final class Dictation {
         return try await resultsTask.value.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Ends the session without a result (V20: the modifier press was part of a key combo).
+    func cancel() async {
+        guard state == .recording, let analyzer else { return }
+        state = .finalizing
+        resultsTask?.cancel()
+        defer { teardown() }
+        await analyzer.cancelAndFinishNow()
+    }
+
     private func teardown() {
         provider?.captureSession.stopRunning()
         pumpTask?.cancel()

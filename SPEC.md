@@ -19,7 +19,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 
 ## §I Interfaces
 
-- hotkey: user-defined key | modifier (⌥, ⌃, fn, F-keys, any keycode) w/ optional modifier mask. Mode `hold` (press→record, release→stop) | `toggle` (press→start, press→stop). `CGEvent` tap on keyDown/keyUp/flagsChanged. Default until user sets one: right ⌥ hold. ⊥ hardcoded.
+- hotkey: user-defined key | modifier (⌥, ⌃, fn, F-keys, any keycode) w/ optional modifier mask. Mode `hold` (press→record, release→stop) | `toggle` (press→start if app ⊥ recording, else stop). Modifier-only binding + other key while held → cancel (discard, ⊥ inject). `CGEvent` tap on keyDown/keyUp/flagsChanged. Default until user sets one: right ⌥ hold. ⊥ hardcoded.
 - hotkey capture: menu item "Hotkey ändern…" → small panel "Taste drücken" → next key/modifier event recorded → saved. Esc cancels.
 - inject: `NSPasteboard` set text → `CGEvent` ⌘V → restore prior pasteboard after 200ms.
 - cleanup apple: `LanguageModelSession(instructions: prompt).respond(to: raw).content`; `SystemLanguageModel.default.isAvailable` false → V2 fallback + status reason.
@@ -60,6 +60,8 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V17: dictation raw → vocab correction before cleanup ∴ V2 fallback & provider `none` still corrected. ⊥ matching window → text unchanged.
 - V18: vocabulary file unreadable (≠ missing) → status line reason, dictation continues uncorrected. ⊥ blocked, ⊥ silent.
 - V19: started action fails (aufnahme, transkription, meeting, cleanup) → reason in status line + icon, phase → idle, next hotkey press | meeting start works. Only blockers stop start: missing permission (V4) | STT model not installed (V6). Failed model install → retried on next hotkey press.
+- V20: modifier-only binding held + other key down → recording cancelled (⊥ inject), key event passes through (V13). Release after cancel ⊥ stop.
+- V21: toggle press → start|stop from app recording state, ⊥ own counter in matcher ∴ rejected start (blocked, meeting) ⊥ desync.
 
 ## §T Tasks
 
@@ -85,10 +87,13 @@ T18|x|Tap repo `t1mdotcom/homebrew-tap` public w/ `Casks/trace-mem.rb`; first re
 T16|x|P2: incremental Markdown writer to `~/Documents/trace-mem/`, frontmatter, ? summary via cleanup provider|I.meeting out,V9
 T19|x|Vocabulary: parse `vocabulary.txt`, matcher, apply to raw before cleanup, terms → cleanup prompt, menu "Wörterbuch bearbeiten…", tests|I.vocabulary,I.vocab match,I.cleanup prompt (vocab),V2,V17,V18
 T20|x|Status model `AppStatus` (phase, notice, blockers permission/model) replaces `.blocked`-on-error; model install retry on hotkey; tests|V4,V6,V11,V19
+T25|x|Matcher: modifier-only + key → `.cancel` (`Dictation.cancel`, ⊥ inject), toggle from app state, `reset()` on tap stop; tests|I.hotkey,V13,V20,V21
 
 ## §B Bugs
 
 id|date|cause|fix
+B6|2026-12-15|toggle matcher flipped own `isRecording` even when app rejected start; `reset()` never called → 2 presses needed after blocked \| meeting|V21
+B5|2026-12-15|modifier-only matcher started on ⌥ down, ⊥ check for combo key → ⌥+L (@), € [ ] { } \| ~ started recording + HUD flash|V20
 B4|2026-12-15|`fail()` set `.blocked`, `startRecording` needs `.idle`, only asset download \| meeting stop \| permission fix reset it → 1 error (mic hang, STT error) killed hotkey + meeting start until restart|V19
 B3|2026-10-05|`run.sh` captured full `bundle.sh` stdout (incl. `swift build` log) as app path → `open` fails "does not exist"|I.cmd
 B2|2026-09-04|`AVAudioPCMBuffer` `mDataByteSize` = 0 until `frameLength` set → memcpy of 0 bytes → tap delivered silence, misdiagnosed as TCC denial|V16
