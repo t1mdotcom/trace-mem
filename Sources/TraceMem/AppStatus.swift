@@ -3,7 +3,7 @@ enum AppState: String, Sendable {
     case idle = "Bereit"
     case recording = "Aufnahme…"
     case transcribing = "Transkribiere…"
-    case cleanup = "Cleanup…"
+    case cleanup = "Korrigiere…"
     case meeting = "Meeting läuft…"
 
     var symbol: String {

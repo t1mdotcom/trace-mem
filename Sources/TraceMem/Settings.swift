@@ -22,6 +22,8 @@ struct Settings: Codable, Equatable, Sendable {
     var locale: String? = nil
     var cleanupTimeoutMs: Int = 3000
     var inputDeviceUID: String? = nil
+    /// Display name of `inputDeviceUID`, so the menu can name it while unplugged.
+    var inputDeviceName: String? = nil
 
     static let url: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -100,6 +102,7 @@ extension Settings {
         locale = optional(.locale)
         cleanupTimeoutMs = value(.cleanupTimeoutMs, cleanupTimeoutMs)
         inputDeviceUID = optional(.inputDeviceUID)
+        inputDeviceName = optional(.inputDeviceName)
     }
 }
 

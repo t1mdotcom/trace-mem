@@ -13,7 +13,7 @@ enum Permission: CaseIterable {
         switch self {
         case .microphone: "Mikrofon"
         case .accessibility: "Bedienungshilfen (Hotkey + Einfügen)"
-        case .systemAudio: "Systemaudio (Meetings) – in Einstellungen prüfen"
+        case .systemAudio: "Systemaudio-Freigabe für Meetings öffnen…" // not queryable → link, no checkmark
         }
     }
 

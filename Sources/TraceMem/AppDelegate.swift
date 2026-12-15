@@ -53,28 +53,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: AppState.idle.symbol, accessibilityDescription: "trace-mem")
 
+        // Order (O5): status + action, settings, permissions, files, about.
         let menu = NSMenu()
         statusLine.isEnabled = false
         menu.addItem(statusLine)
+        meetingItem.target = self
+        menu.addItem(meetingItem)
         menu.addItem(.separator())
-        for p in Permission.allCases {
-            let item = NSMenuItem(title: p.title, action: #selector(requestPermission(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = p
-            permissionItems[p] = item
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
+
         hotkeyItem.target = self
         modeItem.target = self
         menu.addItem(hotkeyItem)
         menu.addItem(modeItem)
         refreshHotkeyItems()
-        meetingItem.target = self
-        menu.addItem(meetingItem)
-        menu.addItem(.separator())
         let localeItem = NSMenuItem(title: "Sprache", action: nil, keyEquivalent: "")
-        for (title, id) in [("System (\(Locale.current.identifier))", nil), ("Deutsch", "de-DE"), ("English", "en-US")] as [(String, String?)] {
+        for (title, id) in [(Self.systemLocaleTitle(), nil), ("Deutsch", "de-DE"), ("English", "en-US")] as [(String, String?)] {
             let it = NSMenuItem(title: title, action: #selector(pickLocale(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = id
@@ -86,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let micItem = NSMenuItem(title: "Mikrofon", action: nil, keyEquivalent: "")
         micItem.submenu = micMenu
         menu.addItem(micItem)
-        let providerItem = NSMenuItem(title: "Text-Cleanup", action: nil, keyEquivalent: "")
+        let providerItem = NSMenuItem(title: "Textkorrektur", action: nil, keyEquivalent: "")
         for p in Settings.Provider.allCases {
             let it = NSMenuItem(title: Self.providerTitle(p), action: #selector(pickProvider(_:)), keyEquivalent: "")
             it.target = self
@@ -96,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         providerItem.submenu = providerMenu
         menu.addItem(providerItem)
         let summaryItem = NSMenuItem(title: "Meeting-Zusammenfassung", action: nil, keyEquivalent: "")
-        let same = NSMenuItem(title: "Wie Text-Cleanup", action: #selector(pickSummaryProvider(_:)), keyEquivalent: "")
+        let same = NSMenuItem(title: "Wie Textkorrektur", action: #selector(pickSummaryProvider(_:)), keyEquivalent: "")
         same.target = self
         summaryMenu.addItem(same)
         summaryMenu.addItem(.separator())
@@ -108,11 +101,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         summaryItem.submenu = summaryMenu
         menu.addItem(summaryItem)
-        let vocabItem = NSMenuItem(title: "Wörterbuch bearbeiten…", action: #selector(editVocabulary), keyEquivalent: "")
-        vocabItem.target = self
-        menu.addItem(vocabItem)
+        menu.addItem(actionItem("Wörterbuch bearbeiten…", #selector(editVocabulary)))
         refreshProviderItems()
         menu.addItem(.separator())
+
+        for p in Permission.allCases {
+            let item = NSMenuItem(title: p.title, action: #selector(requestPermission(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = p
+            permissionItems[p] = item
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+
+        menu.addItem(actionItem("Meetings-Ordner öffnen", #selector(openMeetingsFolder)))
+        menu.addItem(actionItem("Log öffnen", #selector(openLog)))
+        menu.addItem(.separator())
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let versionItem = NSMenuItem(title: "trace-mem \(version)", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
         menu.addItem(withTitle: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.delegate = self
         statusItem.menu = menu
@@ -209,10 +217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 var text = vocabulary.apply(to: raw) // V17: before cleanup, so the V2 fallback is corrected too
                 if !text.isEmpty, settings.provider != .none {
                     status.phase = .cleanup
-                    indicator.update(text: "Cleanup…")
+                    indicator.update(text: "Korrigiere…")
                     let r = await Cleanup.run(text, terms: vocabulary.terms, settings: settings)
                     text = r.text
-                    if let f = r.failure { status.notice = "Cleanup übersprungen: \(f.description)" }
+                    if let f = r.failure { status.notice = "Korrektur übersprungen: \(f.description)" }
                 }
                 indicator.hide()
                 if !text.isEmpty { await Injector.paste(text) }
@@ -324,6 +332,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: locale
 
+    /// "System (Englisch)" instead of a raw identifier like `en_US@rg=dezzzz` (O6): names the language
+    /// the system choice resolves to.
+    private static func systemLocaleTitle(_ current: Locale = .current) -> String {
+        let name = current.language.languageCode
+            .flatMap { Locale(identifier: "de_DE").localizedString(forLanguageCode: $0.identifier) }
+        return "System (\(name ?? current.identifier))"
+    }
+
     private func refreshLocaleItems() {
         for it in localeMenu.items { it.state = (it.representedObject as? String) == settings.locale ? .on : .off }
     }
@@ -342,18 +358,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         auto.target = self
         auto.state = settings.inputDeviceUID == nil ? .on : .off
         micMenu.addItem(auto)
-        micMenu.addItem(.separator())
-        for d in MicSelection.available {
-            let it = NSMenuItem(title: d.localizedName, action: #selector(pickMic(_:)), keyEquivalent: "")
+        let entries = MicSelection.menuEntries(devices: MicSelection.available.map(MicSelection.info),
+                                               selectedUID: settings.inputDeviceUID, selectedName: settings.inputDeviceName)
+        var previousVirtual: Bool?
+        for e in entries {
+            if e.isVirtual != previousVirtual {
+                micMenu.addItem(.separator())
+                if e.isVirtual { micMenu.addItem(.sectionHeader(title: "Virtuelle Geräte")) }
+                previousVirtual = e.isVirtual
+            }
+            let it = NSMenuItem(title: e.title, action: #selector(pickMic(_:)), keyEquivalent: "")
             it.target = self
-            it.representedObject = d.uniqueID
-            it.state = d.uniqueID == settings.inputDeviceUID ? .on : .off
+            it.representedObject = e.uid
+            it.state = e.isSelected ? .on : .off
             micMenu.addItem(it)
         }
     }
 
     @objc private func pickMic(_ sender: NSMenuItem) {
-        settings.inputDeviceUID = sender.representedObject as? String
+        let uid = sender.representedObject as? String
+        let connectedName = uid.flatMap { u in MicSelection.available.first { $0.uniqueID == u }?.localizedName }
+        var s = settings
+        // keep the name so a disconnected device can still be shown by name (O7)
+        s.inputDeviceName = connectedName ?? (uid != nil && uid == settings.inputDeviceUID ? settings.inputDeviceName : nil)
+        s.inputDeviceUID = uid
+        settings = s
+    }
+
+    // MARK: files
+
+    @objc private func openMeetingsFolder() {
+        let dir = TranscriptWriter.defaultDirectory
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        } catch {
+            status.notice = "Meetings-Ordner: \(error.localizedDescription)"
+        }
+    }
+
+    @objc private func openLog() { NSWorkspace.shared.open(Diag.fileURL) }
+
+    private func actionItem(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
     }
 
     // MARK: cleanup provider (T12)
