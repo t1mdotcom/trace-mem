@@ -39,6 +39,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - release: `scripts/release.sh <semver>` → `swift test` · release bundle w/ `VERSION` in plist · `build/trace-mem-<v>.zip` (ditto) · tag `v<v>` · `gh release create` w/ notes · bump `packaging/trace-mem.rb` (version, sha256) · push cask to tap repo `t1mdotcom/homebrew-tap` (`Casks/trace-mem.rb`).
 - install: `brew install --cask t1mdotcom/tap/trace-mem`. Not notarized → caveats: Settings → Privacy & Security → "Open Anyway" | `xattr -dr com.apple.quarantine` | `brew install --no-quarantine`. ⊥ right-click open (dead since macOS 15). Cask `depends_on macos: :golden_gate` (= macOS 27, symbol form = minimum; string form `">= :x"` deprecated).
 - Info.plist keys ! `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`, `LSUIElement`, `NSAudioCaptureUsageDescription` (P2).
+- controller: `AppController` (AppKit-free) owns flow + state: `status: AppStatus`, `settings` (save via env), `HotkeyMatcher`, dictation/meeting/capture flows. Ports (protocols, `@MainActor`): `DictationEngine` (`Dictation`) · `MeetingRecorder` (`MeetingSession`) · `RecordingIndicator` (`IndicatorPanel`) · `HotkeyEventSource` (`HotkeyTap`, raw events → `onEvent`) · `HotkeyCaptureUI` (`HotkeyCapturePanel`) · `AppEnvironment` (`SystemEnvironment`: locale, vocabulary, cleanup, paste, open, settings save, log). `AppDelegate` = build menu, render on `onChange`, forward menu actions. `settle()` awaits running flows (tests).
 
 ## §V Invariants
 
@@ -67,6 +68,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V23: meeting file ⊥ overwrites existing file (unique name + exclusive create).
 - V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
 - V25: log (file + unified) ⊥ transcript | dictation text. CLI stderr → only lines starting like error (`error:`, `error `, `fatal`) & ⊥ verbatim in sent text, else exit code only (allow list, ⊥ echo filter). Segments → speaker, time, char count. Log file bounded (rotation).
+- V26: flow + state logic (dictation start/stop/cancel, meeting start/stop, `AppStatus` changes, hotkey matcher ↔ app state, capture window lifecycle, settings save errors) ! in `AppController`; controller ⊥ import AppKit/Speech/AVFoundation, reaches hardware/UI/files only via ports ∴ ∀ flow + regression (B4, B6, B7) has controller test w/ fakes. Controller tests ⊥ touch mic, tap, pasteboard, windows, user files.
 
 ## §T Tasks
 
@@ -98,6 +100,7 @@ T22|x|Codex provider: drop removed `--quiet`, add `--skip-git-repo-check` (cwd `
 T23|x|Data loss: unique meeting filename + `.withoutOverwriting`, settings per-field decode + `Loaded.warning` + `.broken` backup, save errors in status line; tests|I.settings,I.meeting out,V9,V23,V24
 T24|x|Log: meeting segments w/o text, CLI error summary w/o echoed input, rotation at 1 MB → `.1`; tests|I.log,V1,V25
 T26|x|Menu polish: grouped order, meeting item on top, "System (<Sprache>)", mic "(nicht verbunden)" + "Virtuelle Geräte" section (`inputDeviceName?`), neutral Systemaudio link, Meetings-Ordner/Log öffnen, version, "Textkorrektur" wording; test mic entries|I.menubar,I.settings,V4,V15
+T27|x|Extract flow logic from `AppDelegate` → `AppController` + ports, `HotkeyTap` raw events only, `SystemEnvironment`; controller tests w/ fakes: start→text→paste, cleanup fallback, short press, cancel, error → ready (B4), meeting ⇄ dictation, toggle after rejected start (B6), capture close/capture/reopen (B7), settings save error|I.controller,V5,V11,V17,V18,V19,V20,V21,V22,V24,V26
 
 ## §B Bugs
 
