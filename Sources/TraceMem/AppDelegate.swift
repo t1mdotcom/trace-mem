@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let summaryMenu = NSMenu()
     private let micMenu = NSMenu()
     private let localeMenu = NSMenu()
+    private let historyMenu = NSMenu()
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
     private let soundsItem = NSMenuItem(title: "Töne bei Start und Stopp", action: #selector(toggleSounds), keyEquivalent: "")
     private let notificationsItem = NSMenuItem(title: "Mitteilung bei Fehlern", action: #selector(toggleNotifications), keyEquivalent: "")
@@ -64,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(statusLine)
         meetingItem.target = self
         menu.addItem(meetingItem)
+        let historyItem = NSMenuItem(title: "Letzte Diktate", action: nil, keyEquivalent: "")
+        historyItem.submenu = historyMenu
+        menu.addItem(historyItem)
         menu.addItem(.separator())
 
         hotkeyItem.target = self
@@ -238,6 +242,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings = s
     }
 
+    // MARK: history (I.history): "Letzte Diktate", rebuilt on open
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private static let dayTimeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM. HH:mm"
+        return f
+    }()
+
+    /// "14:05 · Hallo Welt, das ist ein … – Notes" (+ " · nicht eingefügt").
+    private static func historyTitle(_ e: HistoryEntry) -> String {
+        let when = (Calendar.current.isDateInToday(e.date) ? timeFormat : dayTimeFormat).string(from: e.date)
+        let flat = e.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let preview = flat.count > 48 ? String(flat.prefix(47)) + "…" : flat
+        var title = "\(when) · \(preview)"
+        if let app = e.app { title += " – \(app)" }
+        if !e.pasted { title += " · nicht eingefügt" }
+        return title
+    }
+
+    private func rebuildHistoryMenu() {
+        historyMenu.removeAllItems()
+        if !settings.historyEnabled {
+            historyMenu.addItem(disabledItem("Verlauf ist aus"))
+        } else if controller.history.entries.isEmpty {
+            historyMenu.addItem(disabledItem("Noch keine Diktate"))
+        }
+        for e in controller.history.entries {
+            let item = NSMenuItem(title: Self.historyTitle(e), action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.addItem(historyAction("Erneut einfügen", #selector(repasteHistoryEntry(_:)), e.id))
+            sub.addItem(historyAction("Kopieren", #selector(copyHistoryEntry(_:)), e.id))
+            if e.raw != e.text { sub.addItem(historyAction("Rohtext kopieren", #selector(copyHistoryRaw(_:)), e.id)) }
+            item.submenu = sub
+            historyMenu.addItem(item)
+        }
+        historyMenu.addItem(.separator())
+        let clear = actionItem("Verlauf löschen", #selector(clearHistory))
+        clear.isEnabled = !controller.history.entries.isEmpty
+        historyMenu.addItem(clear)
+        let toggle = actionItem("Verlauf speichern (lokal, letzte \(DictationHistory.limit))", #selector(toggleHistory))
+        toggle.state = settings.historyEnabled ? .on : .off
+        historyMenu.addItem(toggle)
+        historyMenu.autoenablesItems = false
+    }
+
+    private func historyAction(_ title: String, _ action: Selector, _ id: HistoryEntry.ID) -> NSMenuItem {
+        let item = actionItem(title, action)
+        item.representedObject = id
+        return item
+    }
+
+    private func disabledItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    @objc private func repasteHistoryEntry(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        // let the menu close first so ⌘V reaches the app that had the focus
+        Task { @MainActor [controller] in
+            try? await Task.sleep(for: .milliseconds(150))
+            controller.pasteHistoryEntry(id)
+        }
+    }
+
+    @objc private func copyHistoryEntry(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        controller.copyHistoryEntry(id)
+    }
+
+    @objc private func copyHistoryRaw(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        controller.copyHistoryEntry(id, raw: true)
+    }
+
+    @objc private func clearHistory() { controller.clearHistory() }
+
+    @objc private func toggleHistory() { settings.historyEnabled.toggle() }
+
     // MARK: files
 
     @objc private func openMeetingsFolder() {
@@ -305,5 +394,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: NSMenuDelegate {
-    func menuWillOpen(_ menu: NSMenu) { refreshPermissions(); rebuildMicMenu() }
+    func menuWillOpen(_ menu: NSMenu) { refreshPermissions(); rebuildMicMenu(); rebuildHistoryMenu() }
 }

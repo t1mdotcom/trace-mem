@@ -9,9 +9,10 @@ Zweiter Modus: Meeting-Transkription. Mikrofon und System-Audio werden parallel 
 1. Globaler Hotkey (frei wählbar, Modifier oder Tastenkombination, Halten- oder Umschalt-Modus) startet die Aufnahme.
 2. Das Mikrofon geht direkt in Apples `SpeechAnalyzer` / `SpeechTranscriber`. Das Modell läuft lokal, Audio verlässt den Rechner nicht.
 3. Ein kleines Panel unten in der Bildschirmmitte zeigt einen LED-Equalizer (Frequenzbalken aus dem Mikrofonsignal), die Laufzeit und den Zwischentext in zwei Zeilen. Danach zeigt es kurz „Transkribiere“, „Korrigiere“ und „Eingefügt“ oder den Fehlergrund, damit man ohne Menü sieht, was passiert. Bei „Bewegung reduzieren“ entfallen Animationen.
-4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt.
+4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt. Ist erkennbar kein Ziel da (kein Fenster mit Fokus, App reagiert nicht), sendet die App kein ⌘V, lässt den Text in der Zwischenablage und meldet „Nicht eingefügt“.
 5. Optionale Textkorrektur (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
 6. Eigenes Wörterbuch für Projektbegriffe (z. B. "Clintview"), siehe [Wörterbuch](#wörterbuch).
+7. Verlauf **Letzte Diktate** im Menü: die letzten 20 Diktate (korrigierter Text und Rohtext, Uhrzeit, Ziel-App) mit **Erneut einfügen**, **Kopieren** und **Rohtext kopieren**. Gespeichert nur lokal in `~/Library/Application Support/trace-mem/history.json` (nur für den eigenen Benutzer lesbar, Rechte 0600), nie im Log. **Verlauf löschen** leert ihn, der Schalter **Verlauf speichern** schaltet ihn ganz ab und löscht die Datei.
 
 ## Meetings transkribieren
 

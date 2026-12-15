@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+@testable import TraceMem
+
+private func tmpURL() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("trace-mem-history-\(UUID())/history.json")
+}
+
+private func entry(_ text: String, raw: String? = nil) -> HistoryEntry {
+    HistoryEntry(date: Date(timeIntervalSince1970: 1_800_000_000), raw: raw ?? text, text: text, app: "Notizen")
+}
+
+@Test func historyKeepsNewestFirstAndDropsTheOldest() {
+    var h = DictationHistory()
+    for i in 1...(DictationHistory.limit + 3) { h.add(entry("t\(i)")) }
+    #expect(h.entries.count == DictationHistory.limit)
+    #expect(h.entries.first?.text == "t23")
+    #expect(h.entries.last?.text == "t4")
+    h.clear()
+    #expect(h.entries.isEmpty)
+}
+
+@Test func historyCutsOverlongTexts() {
+    var h = DictationHistory()
+    let long = String(repeating: "ä", count: DictationHistory.maxChars + 10)
+    h.add(entry(long, raw: long))
+    #expect(h.entries[0].text.count == DictationHistory.maxChars)
+    #expect(h.entries[0].raw.count == DictationHistory.maxChars)
+    // a file with more entries than the limit (older version, hand-edited) is cut on load
+    let many = (1...30).map { entry("x\($0)") }
+    #expect(DictationHistory(many).entries.count == DictationHistory.limit)
+}
+
+@Test func historyFileRoundTripsWithOwnerOnlyPermissions() throws {
+    let url = tmpURL()
+    #expect(try HistoryStore.load(from: url).entries.isEmpty) // missing file → empty
+    var h = DictationHistory()
+    h.add(entry("Hallo Welt.", raw: "hallo welt"))
+    try HistoryStore.save(h, to: url)
+    #expect(try HistoryStore.load(from: url) == h)
+    let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+}
+
+/// A file that was readable by others before (copied in, older version) is replaced by a fresh 0600 file.
+@Test func savingReplacesAWiderFileWith0600() throws {
+    let url = tmpURL()
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: url)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
+    try HistoryStore.save(DictationHistory([entry("a")]), to: url)
+    let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+    #expect(mode == 0o600)
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+    #expect(leftovers == ["history.json"]) // no temp files left behind
+}
+
+@Test func brokenOrHugeHistoryFileIsNotRead() throws {
+    let url = tmpURL()
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("kaputt".utf8).write(to: url)
+    #expect(throws: HistoryStore.Failure.unreadable) { try HistoryStore.load(from: url) }
+    try Data(count: HistoryStore.maxFileBytes + 1).write(to: url)
+    #expect(throws: HistoryStore.Failure.tooLarge) { try HistoryStore.load(from: url) }
+}
+
+@Test func deletingTheHistoryFileToleratesAMissingFile() throws {
+    let url = tmpURL()
+    try HistoryStore.save(DictationHistory([entry("a")]), to: url)
+    try HistoryStore.delete(at: url)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+    try HistoryStore.delete(at: url)
+}
+
+/// Only clear failures skip ⌘V; apps with little Accessibility (Electron) still get the paste.
+@Test func pasteIsSkippedOnlyWhenThereIsClearlyNoTarget() {
+    #expect(PasteTarget.blocker(focusedElement: .value, focusedWindow: nil) == nil)
+    #expect(PasteTarget.blocker(focusedElement: .failed, focusedWindow: nil) == nil)
+    #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .value) == nil)
+    #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .failed) == nil)
+    #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: nil) == nil) // no frontmost app known
+    #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .noValue) == "Kein Textfeld aktiv")
+    #expect(PasteTarget.blocker(focusedElement: .timeout, focusedWindow: nil) == "App reagiert nicht")
+    #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .timeout) == "App reagiert nicht")
+}

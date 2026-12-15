@@ -32,7 +32,17 @@ final class SystemEnvironment: AppEnvironment {
         await Cleanup.run(text, terms: terms, settings: settings)
     }
 
-    func paste(_ text: String) async { await Injector.paste(text) }
+    func paste(_ text: String) async -> PasteOutcome { await Injector.paste(text) }
+
+    func copy(_ text: String) { Injector.copy(text) }
+
+    func frontmostAppName() -> String? { Injector.frontmostAppName }
+
+    func loadHistory() throws -> DictationHistory { try HistoryStore.load() }
+
+    func saveHistory(_ history: DictationHistory) throws { try HistoryStore.save(history) }
+
+    func deleteHistory() throws { try HistoryStore.delete() }
 
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
 

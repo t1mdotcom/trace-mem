@@ -175,6 +175,15 @@ private struct FakeError: LocalizedError {
     var permissionAnswer: NotificationPermission = .granted
     private(set) var permissionRequests = 0
     private(set) var pasted: [String] = []
+    /// Next paste outcomes (default: pasted).
+    var pasteOutcomes: [PasteOutcome] = []
+    private(set) var copied: [String] = []
+    var frontmostApp: String? = "Notizen"
+    /// Contents of the fake `history.json`; nil = no file.
+    var historyFile: DictationHistory?
+    var historyLoadError: Error?
+    var historySaveError: Error?
+    private(set) var historyDeletes = 0
     private(set) var opened: [URL] = []
     private(set) var saved: [Settings] = []
     private(set) var errors: [String] = []
@@ -190,7 +199,25 @@ private struct FakeError: LocalizedError {
         cleanupResult?(text) ?? (text, nil)
     }
 
-    func paste(_ text: String) async { pasted.append(text) }
+    func paste(_ text: String) async -> PasteOutcome {
+        let outcome = pasteOutcomes.isEmpty ? .pasted : pasteOutcomes.removeFirst()
+        if outcome == .pasted { pasted.append(text) } else { copied.append(text) }
+        return outcome
+    }
+    func copy(_ text: String) { copied.append(text) }
+    func frontmostAppName() -> String? { frontmostApp }
+    func loadHistory() throws -> DictationHistory {
+        if let historyLoadError { throw historyLoadError }
+        return historyFile ?? DictationHistory()
+    }
+    func saveHistory(_ history: DictationHistory) throws {
+        if let historySaveError { throw historySaveError }
+        historyFile = history
+    }
+    func deleteHistory() throws {
+        historyDeletes += 1
+        historyFile = nil
+    }
     func open(_ url: URL) { opened.append(url) }
 
     func save(_ settings: Settings) throws {
@@ -214,11 +241,14 @@ private struct FakeError: LocalizedError {
     let meetingPanel = FakeMeetingPanel()
     let tap = FakeTap()
     let capture = FakeCapture()
-    let env = FakeEnvironment()
+    let env: FakeEnvironment
     let controller: AppController
 
     /// Launched app with the speech model installed and, by default, all permissions: ready to dictate.
-    init(accessibility: Bool = true, _ configure: (inout Settings) -> Void = { _ in }) async {
+    /// `env` can be prepared before launch (e.g. an existing history file).
+    init(accessibility: Bool = true, env: FakeEnvironment = FakeEnvironment(),
+         _ configure: (inout Settings) -> Void = { _ in }) async {
+        self.env = env
         var settings = Settings()
         settings.provider = .none
         configure(&settings)
@@ -845,4 +875,151 @@ private struct FakeError: LocalizedError {
     h.tap.pressOption()
     await h.controller.settle()
     #expect(h.indicator.states.isEmpty)
+}
+
+// MARK: history "Letzte Diktate" (F6, V35)
+
+@MainActor @Test func dictationIsKeptInHistoryWithRawTextAndApp() async {
+    let h = await Harness { $0.provider = .apple }
+    h.env.vocabulary = Vocabulary(parsing: "TraceMem: trace mem")
+    h.env.cleanupResult = { text in (text + ".", nil) }
+    h.dictation.stopResult = .success("hallo trace mem")
+    await h.dictate()
+
+    let e = h.controller.history.entries.first
+    #expect(e?.raw == "hallo trace mem") // before vocabulary and cleanup
+    #expect(e?.text == "hallo TraceMem.")
+    #expect(e?.app == "Notizen")
+    #expect(e?.pasted == true)
+    #expect(h.env.historyFile == h.controller.history) // saved right away
+}
+
+@MainActor @Test func historyKeepsTheNewest20() async {
+    let h = await Harness()
+    for i in 1...22 {
+        h.dictation.stopResult = .success("diktat \(i)")
+        await h.dictate()
+    }
+    #expect(h.controller.history.entries.count == 20)
+    #expect(h.controller.history.entries.first?.text == "diktat 22")
+    #expect(h.controller.history.entries.last?.text == "diktat 3")
+}
+
+@MainActor @Test func historyIsLoadedAtLaunch() async {
+    var file = DictationHistory()
+    file.add(HistoryEntry(date: Date(), raw: "alt", text: "Alt."))
+    let env = FakeEnvironment()
+    env.historyFile = file
+    let h = await Harness(env: env)
+    #expect(h.controller.history == file)
+}
+
+@MainActor @Test func unreadableHistoryStartsEmptyAndSaysSo() async {
+    let env = FakeEnvironment()
+    env.historyLoadError = HistoryStore.Failure.unreadable
+    let h = await Harness(env: env)
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.controller.status.notice == "Verlauf nicht lesbar (Datei beschädigt) – neu begonnen")
+}
+
+@MainActor @Test func historyOffStoresNothingAndDeletesTheFile() async {
+    var file = DictationHistory()
+    file.add(HistoryEntry(date: Date(), raw: "alt", text: "Alt."))
+    let env = FakeEnvironment()
+    env.historyFile = file
+    let h = await Harness(env: env) { $0.historyEnabled = false }
+    #expect(h.env.historyFile == nil) // left over from before it was switched off
+    #expect(h.controller.history.entries.isEmpty)
+
+    h.dictation.stopResult = .success("geheim")
+    await h.dictate()
+    #expect(h.env.pasted == ["geheim"])
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+}
+
+@MainActor @Test func switchingHistoryOffClearsItAndClearDeletes() async {
+    let h = await Harness()
+    h.dictation.stopResult = .success("eins")
+    await h.dictate()
+    #expect(h.env.historyFile != nil)
+
+    h.controller.clearHistory() // menu "Verlauf löschen"
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+
+    await h.dictate()
+    h.controller.settings.historyEnabled = false // menu switch
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+    #expect(h.env.saved.last?.historyEnabled == false)
+}
+
+@MainActor @Test func historySaveFailureIsShownButPasteHappens() async {
+    let h = await Harness()
+    h.env.historySaveError = FakeError("Volume voll")
+    h.dictation.stopResult = .success("text")
+    await h.dictate()
+    #expect(h.env.pasted == ["text"])
+    #expect(h.controller.status.notice == "Verlauf nicht gespeichert: Volume voll")
+    #expect(h.indicator.state == .pasted(note: "Verlauf nicht gespeichert: Volume voll"))
+}
+
+@MainActor @Test func failedPasteLeavesTextOnClipboardAndInHistory() async {
+    let h = await Harness()
+    h.env.pasteOutcomes = [.notPasted("Kein Textfeld aktiv")]
+    h.dictation.stopResult = .success("wichtig")
+    await h.dictate()
+
+    #expect(h.env.pasted.isEmpty)
+    #expect(h.env.copied == ["wichtig"])
+    #expect(h.indicator.state == .notPasted("Kein Textfeld aktiv – Text liegt in der Zwischenablage und im Verlauf"))
+    #expect(h.controller.history.entries.first?.pasted == false)
+    #expect(h.controller.status.notice == "Nicht eingefügt: Kein Textfeld aktiv")
+    #expect(h.controller.status.phase == .idle)
+    #expect(h.env.errors == ["paste skipped: Kein Textfeld aktiv"]) // V25: no text in the log
+}
+
+@MainActor @Test func failedPasteWithHistoryOffNamesOnlyTheClipboard() async {
+    let h = await Harness { $0.historyEnabled = false }
+    h.env.pasteOutcomes = [.notPasted("App reagiert nicht")]
+    h.dictation.stopResult = .success("wichtig")
+    await h.dictate()
+    #expect(h.indicator.state == .notPasted("App reagiert nicht – Text liegt in der Zwischenablage"))
+}
+
+@MainActor @Test func historyEntryCanBeCopiedAndPastedAgain() async {
+    let h = await Harness { $0.provider = .apple }
+    h.env.cleanupResult = { _ in ("Hallo.", nil) }
+    h.dictation.stopResult = .success("ähm hallo")
+    await h.dictate()
+    let id = h.controller.history.entries[0].id
+
+    h.controller.copyHistoryEntry(id)
+    h.controller.copyHistoryEntry(id, raw: true)
+    #expect(h.env.copied == ["Hallo.", "ähm hallo"])
+
+    h.controller.pasteHistoryEntry(id)
+    await h.controller.settle()
+    #expect(h.env.pasted == ["Hallo.", "Hallo."])
+    #expect(h.indicator.state == .pasted(note: nil))
+    #expect(h.controller.history.entries.count == 1) // pasting again adds no entry
+
+    h.env.pasteOutcomes = [.notPasted("Kein Textfeld aktiv")]
+    h.controller.pasteHistoryEntry(id)
+    await h.controller.settle()
+    #expect(h.indicator.state == .notPasted("Kein Textfeld aktiv – Text liegt in der Zwischenablage"))
+}
+
+@MainActor @Test func historyPasteWaitsUntilNoDictationRuns() async {
+    let h = await Harness()
+    h.dictation.stopResult = .success("eins")
+    await h.dictate()
+    let id = h.controller.history.entries[0].id
+    h.tap.pressOption()
+    h.controller.pasteHistoryEntry(id) // recording: ignored
+    await h.controller.settle()
+    #expect(h.env.pasted == ["eins"])
+    h.tap.releaseOption()
+    await h.controller.settle()
 }

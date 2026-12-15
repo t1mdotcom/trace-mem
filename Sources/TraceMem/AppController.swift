@@ -79,7 +79,15 @@ enum SoundCue: Sendable { case start, stop }
     func resolveLocale(_ preferred: String?) async -> Locale
     func loadVocabulary() throws -> Vocabulary
     func cleanup(_ text: String, terms: [String], settings: Settings) async -> (text: String, failure: Cleanup.Failure?)
-    func paste(_ text: String) async
+    /// ⌘V into the focused app; `notPasted` leaves the text on the clipboard (V35).
+    func paste(_ text: String) async -> PasteOutcome
+    func copy(_ text: String)
+    /// App that receives the next paste, for the history.
+    func frontmostAppName() -> String?
+    /// `history.json` (I.history): missing → empty.
+    func loadHistory() throws -> DictationHistory
+    func saveHistory(_ history: DictationHistory) throws
+    func deleteHistory() throws
     func open(_ url: URL)
     func save(_ settings: Settings) throws
     func play(_ cue: SoundCue)
@@ -110,8 +118,13 @@ final class AppController {
             if oldValue.hotkey != settings.hotkey { matcher = HotkeyMatcher(binding: settings.hotkey) }
             persistSettings()
             if !oldValue.errorNotifications, settings.errorNotifications { askForNotificationPermission() }
+            if oldValue.historyEnabled, !settings.historyEnabled { clearHistory() } // V35: off = nothing kept
             onChange()
         }
+    }
+    /// Last dictations, newest first (menu "Letzte Diktate"); empty while the history is off.
+    private(set) var history = DictationHistory() {
+        didSet { onChange() }
     }
     /// Meeting file is being finalized (summary can take a while); the menu item is disabled meanwhile.
     private(set) var isStoppingMeeting = false {
@@ -165,12 +178,13 @@ final class AppController {
         hotkey.onEvent = { [unowned self] event in handleHotkey(event) }
     }
 
-    /// App finished launching: show a settings load problem (V24), install the speech model (V6).
+    /// App finished launching: show a settings load problem (V24), load the history, install the speech model (V6).
     func launch(settingsWarning: String?) {
         if let settingsWarning {
             env.logError("settings: \(settingsWarning)")
             status.notice = settingsWarning
         }
+        loadHistory()
         installAssets()
     }
 
@@ -299,14 +313,83 @@ final class AppController {
                 if text.isEmpty {
                     indicator.show(.empty)
                 } else {
-                    await env.paste(text)
+                    let app = env.frontmostAppName()
+                    let outcome = await env.paste(text)
+                    remember(HistoryEntry(date: Date(), raw: raw, text: text, app: app, pasted: outcome == .pasted))
                     indicator.update(text: text)
-                    indicator.show(.pasted(note: status.notice)) // notice: cleanup skipped or vocabulary unreadable
+                    switch outcome {
+                    case .pasted: indicator.show(.pasted(note: status.notice)) // notice: cleanup skipped | vocabulary
+                    case .notPasted(let reason): notPasted(reason, inHistory: settings.historyEnabled)
+                    }
                 }
                 if status.phase == .transcribing || status.phase == .cleanup { status.phase = .idle }
             } catch {
                 fail("Transkription: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// V35: no target for ⌘V → the text is on the clipboard (and in the history); HUD and status line say so.
+    private func notPasted(_ reason: String, inHistory: Bool) {
+        env.logError("paste skipped: \(reason)") // V25: reason only
+        status.notice = "Nicht eingefügt: \(reason)"
+        indicator.show(.notPasted("\(reason) – Text liegt in der Zwischenablage\(inHistory ? " und im Verlauf" : "")"))
+    }
+
+    // MARK: history (I.history, V35): local only, bounded, never logged
+
+    private func loadHistory() {
+        guard settings.historyEnabled else {
+            deleteHistoryFile() // switched off in settings.json while the app was closed
+            return
+        }
+        do { history = try env.loadHistory() }
+        catch {
+            env.logError("history load: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht lesbar (\(error.localizedDescription)) – neu begonnen"
+        }
+    }
+
+    private func remember(_ entry: HistoryEntry) {
+        guard settings.historyEnabled else { return }
+        history.add(entry)
+        do { try env.saveHistory(history) }
+        catch {
+            env.logError("history save: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht gespeichert: \(error.localizedDescription)"
+        }
+    }
+
+    /// Menu "Verlauf löschen" and switching the history off.
+    func clearHistory() {
+        history.clear()
+        deleteHistoryFile()
+    }
+
+    private func deleteHistoryFile() {
+        do { try env.deleteHistory() }
+        catch {
+            env.logError("history delete: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht gelöscht: \(error.localizedDescription)"
+        }
+    }
+
+    /// Menu "Kopieren" / "Rohtext kopieren".
+    func copyHistoryEntry(_ id: HistoryEntry.ID, raw: Bool = false) {
+        guard let entry = history.entry(id) else { return }
+        env.copy(raw ? entry.raw : entry.text)
+    }
+
+    /// Menu "Erneut einfügen": into whatever app has the focus now. Not while a dictation runs (its HUD and paste).
+    func pasteHistoryEntry(_ id: HistoryEntry.ID) {
+        guard let entry = history.entry(id), status.phase == .idle || status.phase == .meeting else { return }
+        spawn { [unowned self] in
+            let outcome = await env.paste(entry.text)
+            switch outcome {
+            case .pasted: indicator.show(.pasted(note: nil))
+            case .notPasted(let reason): notPasted(reason, inHistory: false)
+            }
+            indicator.update(text: entry.text)
         }
     }
 
