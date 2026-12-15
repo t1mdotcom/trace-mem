@@ -85,7 +85,7 @@ final class HotkeyCapturePanel: NSObject, NSWindowDelegate {
         hint.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.alignment = .center
-        hint.preferredMaxLayoutWidth = 290
+        hint.preferredMaxLayoutWidth = 292
 
         let cancel = NSButton(title: "Abbrechen", target: self, action: #selector(cancelPressed))
 
@@ -94,6 +94,7 @@ final class HotkeyCapturePanel: NSObject, NSWindowDelegate {
         stack.alignment = .centerX
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 24, bottom: 16, right: 24)
+        stack.widthAnchor.constraint(equalToConstant: 340).isActive = true // hint wraps inside the insets
         return stack
     }
 }
