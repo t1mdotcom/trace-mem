@@ -115,7 +115,8 @@ enum Cleanup {
             let args = ["-p", "--output-format", "text", "--model", settings.model ?? "haiku", instructions]
             return try await shell("claude", args, stdin: raw)
         case .codex:
-            var args = ["exec", "--quiet"]
+            // cwd of a GUI app is `/` (not a trusted git repo); read-only sandbox, no session files.
+            var args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never"]
             if let m = settings.model { args += ["--model", m] }
             args.append(instructions + "\n\nText:\n" + raw)
             return try await shell("codex", args, stdin: nil)

@@ -24,7 +24,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - inject: `NSPasteboard` set text → `CGEvent` ⌘V → restore prior pasteboard after 200ms.
 - cleanup apple: `LanguageModelSession(instructions: prompt).respond(to: raw).content`; `SystemLanguageModel.default.isAvailable` false → V2 fallback + status reason.
 - cleanup cmd (claude): `claude -p --model haiku --output-format text <prompt>` w/ raw on stdin → stdout text
-- cleanup cmd (codex): `codex exec --quiet <prompt+raw>` → stdout text
+- cleanup cmd (codex): `codex exec --skip-git-repo-check --ephemeral --sandbox read-only --color never [--model m] <prompt+raw>`, stdin ⊥ → stdout text (verified codex-cli 0.177.4)
 - cleanup prompt: remove fillers (ähm, also, halt) · fix punctuation · apply spoken cmds ("neuer Absatz"→`\n\n`, "Komma"→`,`, "Punkt"→`.`) · keep language · output text only.
 - cleanup prompt (vocab): terms non-empty → append rule "Fachbegriffe exakt so schreiben; ähnlich klingende Wörter/Wortgruppen durch Begriff ersetzen" + term list.
 - vocabulary: `~/Library/Application Support/trace-mem/vocabulary.txt`, UTF-8, 1 term/line, `#` comment, optional `Term: variant1, variant2` (known misrecognitions). Read per dictation (edits live, ⊥ restart). Missing file → empty. Menu "Wörterbuch bearbeiten…" → create from template if missing → open in default editor.
@@ -90,10 +90,12 @@ T19|x|Vocabulary: parse `vocabulary.txt`, matcher, apply to raw before cleanup, 
 T20|x|Status model `AppStatus` (phase, notice, blockers permission/model) replaces `.blocked`-on-error; model install retry on hotkey; tests|V4,V6,V11,V19
 T25|x|Matcher: modifier-only + key → `.cancel` (`Dictation.cancel`, ⊥ inject), toggle from app state, `reset()` on tap stop; tests|I.hotkey,V13,V20,V21
 T21|x|Hotkey capture panel: close button + Abbrechen end capture, keycaps of current binding, `.moveToActiveSpace`; tests|I.hotkey capture,V12,V22
+T22|x|Codex provider: drop removed `--quiet`, add `--skip-git-repo-check` (cwd `/`), `--ephemeral`, read-only sandbox; opt-in CLI test `TRACE_MEM_CLI_TESTS=1`|I.cleanup cmd (codex),V2
 
 ## §B Bugs
 
 id|date|cause|fix
+B8|2026-12-15|`codex exec --quiet` → codex-cli 0.177.4 "unexpected argument"; also ⊥ `--skip-git-repo-check` while app cwd = `/` → "Not inside a trusted directory" → codex cleanup always fell back to raw|I.cleanup cmd (codex)
 B7|2026-12-15|capture panel close button skipped callback → global hotkey off until menu opened, local monitor alive → next modifier press in app silently saved as hotkey|V22
 B6|2026-12-15|toggle matcher flipped own `isRecording` even when app rejected start; `reset()` never called → 2 presses needed after blocked \| meeting|V21
 B5|2026-12-15|modifier-only matcher started on ⌥ down, ⊥ check for combo key → ⌥+L (@), € [ ] { } \| ~ started recording + HUD flash|V20
