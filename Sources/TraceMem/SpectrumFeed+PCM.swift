@@ -23,7 +23,8 @@ extension SpectrumFeed {
 }
 
 /// `AnalyzerInput.buffer` is deprecated in macOS 27 without a replacement that exposes samples; reading it
-/// through this protocol keeps the one place that needs it explicit.
+/// through this protocol keeps the one place that needs it explicit. If Apple removes the property the build
+/// breaks here: remove this protocol and the `spectrum.ingest` call in `Dictation`'s pump (or move to the new API).
 protocol PCMBufferCarrier {
     var buffer: AVAudioPCMBuffer { get }
 }
