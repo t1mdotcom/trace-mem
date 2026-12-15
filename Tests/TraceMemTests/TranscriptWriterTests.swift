@@ -25,3 +25,22 @@ import Testing
     #expect(TranscriptWriter.stamp(3725) == "01:02:05")
     #expect(TranscriptWriter.defaultURL(for: Date(timeIntervalSince1970: 0), in: URL(fileURLWithPath: "/x")).lastPathComponent.hasSuffix(".md"))
 }
+
+/// B9 / V23: a second meeting in the same minute gets its own file; the first one stays intact.
+@Test func sameMinuteMeetingsDoNotOverwrite() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID())")
+    let t = Date(timeIntervalSince1970: 1_800_000_000)
+    let first = TranscriptWriter.defaultURL(for: t, in: dir)
+    var w = try TranscriptWriter(url: first, started: t)
+    try w.add(.init(start: 1, speaker: "Ich", text: "erstes Meeting"))
+    try w.finish(summary: nil, ended: t + 20)
+
+    let second = TranscriptWriter.defaultURL(for: t + 30, in: dir)
+    #expect(second != first)
+    #expect(second.lastPathComponent == first.deletingPathExtension().lastPathComponent + "_2.md")
+    _ = try TranscriptWriter(url: second, started: t + 30)
+    #expect(try String(contentsOf: first, encoding: .utf8).contains("erstes Meeting"))
+    // even a caller passing a taken name must not wipe it
+    #expect(throws: (any Error).self) { _ = try TranscriptWriter(url: first, started: t + 40) }
+    #expect(try String(contentsOf: first, encoding: .utf8).contains("erstes Meeting"))
+}

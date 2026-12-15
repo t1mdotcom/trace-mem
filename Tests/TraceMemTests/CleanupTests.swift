@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TraceMem
 
@@ -26,4 +27,14 @@ import Testing
 
 @Test func defaultProviderIsApple() {
     #expect(Settings().provider == .apple)
+}
+
+/// B8: runs the real `codex` CLI (network, subscription) → opt-in: `TRACE_MEM_CLI_TESTS=1 swift test`.
+/// Catches CLI flag drift that makes cleanup silently fall back to raw text.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TRACE_MEM_CLI_TESTS"] == "1"))
+func codexProviderRunsAgainstInstalledCLI() async {
+    var s = Settings(); s.provider = .codex; s.cleanupTimeoutMs = 60_000
+    let r = await Cleanup.run("ähm also das ist halt ein test komma oder", terms: [], settings: s)
+    #expect(r.failure == nil, "\(r.failure?.description ?? "")")
+    #expect(r.text != "ähm also das ist halt ein test komma oder")
 }

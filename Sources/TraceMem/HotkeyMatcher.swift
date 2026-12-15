@@ -2,7 +2,7 @@ import CoreGraphics
 
 /// Pure state machine: (binding, event) → action. No AppKit, unit-testable.
 struct HotkeyMatcher: Sendable {
-    enum Action: Equatable, Sendable { case start, stop, none }
+    enum Action: Equatable, Sendable { case start, stop, cancel, none }
     struct Result: Equatable, Sendable {
         var action: Action
         /// V13: swallow event only when it matched a non-modifier binding.
@@ -10,8 +10,9 @@ struct HotkeyMatcher: Sendable {
     }
 
     var binding: HotkeyBinding
-    private(set) var isRecording = false
     private var keyIsDown = false
+    /// The current press started a recording (V20: a modifier-only press cancels it when combined with a key).
+    private var pressStarted = false
 
     /// Only these flags participate in matching; caps lock, numpad, autorepeat bits are ignored.
     static let relevantFlags: UInt64 = CGEventFlags.maskShift.rawValue | CGEventFlags.maskControl.rawValue
@@ -31,7 +32,15 @@ struct HotkeyMatcher: Sendable {
 
     init(binding: HotkeyBinding) { self.binding = binding }
 
-    mutating func handle(type: CGEventType, keyCode: UInt16, flags: UInt64, autorepeat: Bool = false) -> Result {
+    /// `isRecording`: the app's real recording state; toggle mode derives start/stop from it (V21).
+    mutating func handle(type: CGEventType, keyCode: UInt16, flags: UInt64, autorepeat: Bool = false,
+                         isRecording: Bool = false) -> Result {
+        // V20: modifier held + another key = typing a character (⌥L = @ on German layouts), not dictation.
+        if binding.isModifierKey, keyIsDown, type == .keyDown, keyCode != binding.keyCode {
+            guard pressStarted else { return Result(action: .none, consume: false) }
+            pressStarted = false
+            return Result(action: .cancel, consume: false)
+        }
         guard keyCode == binding.keyCode else { return Result(action: .none, consume: false) }
 
         let pressed: Bool
@@ -59,17 +68,16 @@ struct HotkeyMatcher: Sendable {
         guard pressed != keyIsDown else { return Result(action: .none, consume: consume) }
         keyIsDown = pressed
 
-        switch binding.mode {
-        case .hold:
-            isRecording = pressed
-            return Result(action: pressed ? .start : .stop, consume: consume)
-        case .toggle:
-            guard pressed else { return Result(action: .none, consume: consume) }
-            isRecording.toggle()
-            return Result(action: isRecording ? .start : .stop, consume: consume)
+        guard pressed else {
+            defer { pressStarted = false }
+            // hold: release stops, unless the press was cancelled as a key combo
+            return Result(action: binding.mode == .hold && pressStarted ? .stop : .none, consume: consume)
         }
+        let action: Action = binding.mode == .toggle && isRecording ? .stop : .start
+        pressStarted = action == .start
+        return Result(action: action, consume: consume)
     }
 
-    /// Called when recording ended for another reason (e.g. meeting mode, error).
-    mutating func reset() { isRecording = false; keyIsDown = false }
+    /// Forget a half-seen press, e.g. when the tap was stopped while a key was down.
+    mutating func reset() { keyIsDown = false; pressStarted = false }
 }

@@ -35,8 +35,8 @@ struct HotkeyCapture: Sendable {
 }
 
 extension HotkeyBinding {
-    /// Human-readable, e.g. "⌥ rechts" or "⌥ Leertaste".
-    var displayName: String {
+    /// One label per physical key, e.g. ["⌃", "⌥", "E"] or ["⌥ rechts"].
+    var keycaps: [String] {
         var parts: [String] = []
         if modifiers & CGEventFlags.maskControl.rawValue != 0 { parts.append("⌃") }
         if modifiers & CGEventFlags.maskAlternate.rawValue != 0 { parts.append("⌥") }
@@ -44,8 +44,11 @@ extension HotkeyBinding {
         if modifiers & CGEventFlags.maskCommand.rawValue != 0 { parts.append("⌘") }
         if modifiers & CGEventFlags.maskSecondaryFn.rawValue != 0 { parts.append("fn") }
         parts.append(Self.keyName(keyCode))
-        return parts.joined(separator: " ")
+        return parts
     }
+
+    /// Human-readable, e.g. "⌥ rechts" or "⌥ Leertaste".
+    var displayName: String { keycaps.joined(separator: " ") }
 
     private static func keyName(_ k: UInt16) -> String {
         switch k {

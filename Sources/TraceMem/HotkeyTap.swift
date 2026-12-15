@@ -10,6 +10,9 @@ final class HotkeyTap {
     var matcher: HotkeyMatcher
     var onStart: () -> Void = {}
     var onStop: () -> Void = {}
+    var onCancel: () -> Void = {}
+    /// App's real recording state; toggle mode decides start/stop from it (V21).
+    var isRecording: () -> Bool = { false }
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
@@ -43,6 +46,7 @@ final class HotkeyTap {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         tap = nil; source = nil
+        matcher.reset() // key-up events are missed while stopped
     }
 
     fileprivate func handle(type: CGEventType, keyCode: UInt16, flags: UInt64, autorepeat: Bool) -> Bool {
@@ -51,10 +55,11 @@ final class HotkeyTap {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         }
-        let r = matcher.handle(type: type, keyCode: keyCode, flags: flags, autorepeat: autorepeat)
+        let r = matcher.handle(type: type, keyCode: keyCode, flags: flags, autorepeat: autorepeat, isRecording: isRecording())
         switch r.action {
         case .start: onStart()
         case .stop: onStop()
+        case .cancel: onCancel()
         case .none: break
         }
         return r.consume
