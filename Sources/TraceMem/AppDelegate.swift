@@ -9,9 +9,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let statusLine = NSMenuItem(title: AppStatus().title, action: nil, keyEquivalent: "")
     private var permissionItems: [Permission: NSMenuItem] = [:]
-    var settings = Settings.load() {
-        didSet { try? settings.save(); hotkey.matcher = HotkeyMatcher(binding: settings.hotkey) }
+    var settings: Settings {
+        didSet {
+            persistSettings()
+            if oldValue.hotkey != settings.hotkey { hotkey.matcher = HotkeyMatcher(binding: settings.hotkey) }
+        }
     }
+    /// settings.json exists but could not be parsed → copy it aside before the first save (V24).
+    private var settingsUnreadable: Bool
+    private let settingsWarning: String?
     private lazy var hotkey = HotkeyTap(binding: settings.hotkey)
     private let dictation = Dictation()
     private let indicator = IndicatorPanel()
@@ -27,6 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
     private var assetGeneration = 0
     private var assetsInstalling = false
+
+    override init() {
+        let loaded = Settings.load() // V24: reading never writes
+        settings = loaded.settings
+        settingsUnreadable = loaded.unreadable
+        settingsWarning = loaded.warning
+        super.init()
+    }
 
     private var status = AppStatus() {
         didSet {
@@ -121,8 +135,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             toggleMeeting()
         }
         Diag.log("launched")
+        if let settingsWarning {
+            Diag.error("settings: \(settingsWarning)")
+            status.notice = settingsWarning
+        }
 
         installAssets()
+    }
+
+    /// V24: save errors show up in the status line; an unreadable file is kept as `settings.json.broken`.
+    private func persistSettings() {
+        do {
+            if settingsUnreadable {
+                let backup = try Settings.preserveUnreadable()
+                Diag.error("settings were unreadable, kept as \(backup.lastPathComponent)")
+                settingsUnreadable = false
+            }
+            try settings.save()
+        } catch {
+            Diag.error("settings save: \(error)")
+            status.notice = "Einstellungen nicht gespeichert: \(error.localizedDescription)"
+        }
     }
 
     /// V6: install the speech model for the current locale; blocks dictation until done or failed.

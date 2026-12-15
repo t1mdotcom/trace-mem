@@ -29,10 +29,10 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - cleanup prompt (vocab): terms non-empty → append rule "Fachbegriffe exakt so schreiben; ähnlich klingende Wörter/Wortgruppen durch Begriff ersetzen" + term list.
 - vocabulary: `~/Library/Application Support/trace-mem/vocabulary.txt`, UTF-8, 1 term/line, `#` comment, optional `Term: variant1, variant2` (known misrecognitions). Read per dictation (edits live, ⊥ restart). Missing file → empty. Menu "Wörterbuch bearbeiten…" → create from template if missing → open in default editor.
 - vocab match: key = lowercase, diacritics folded, letters+digits only. Window = 1…4 words joined by whitespace|`-` only. Match: window key = term key | variant key (exact), or fuzzy Levenshtein vs term key ≤ 2 (term key ≥ 9 chars) | ≤ 1 (7–8) | 0 (< 7). Window key = term key + suffix (inflection) → ⊥ fuzzy. Key < 3 chars → ⊥ match (prompt hint only). Overlap → lowest distance, then longest window wins. Replacement = canonical term spelling.
-- settings: `~/Library/Application Support/trace-mem/settings.json` → `{provider: "apple"|"claude"|"codex"|"none" (default apple), model?: string, hotkey: {keyCode: int, modifiers: int, isModifierKey: bool, mode: "hold"|"toggle"}, locale?: string, cleanupTimeoutMs: 3000, inputDeviceUID?: string}`
+- settings: `~/Library/Application Support/trace-mem/settings.json` → `{provider: "apple"|"claude"|"codex"|"none" (default apple), summaryProvider?: provider, model?: string, hotkey: {keyCode: int, modifiers: int, isModifierKey: bool, mode: "hold"|"toggle"}, locale?: string, cleanupTimeoutMs: 3000, inputDeviceUID?: string}`. Decode per field: missing → default (old files stay valid), invalid → default + status line. Unknown keys ignored.
 - indicator: floating `NSPanel`, non-activating, bottom-center, shows waveform level + partial transcript.
 - menubar menu: status (idle/recording/transcribing/cleanup) · Mikrofon submenu (Automatisch + device list, rebuilt on open) · Hotkey ändern… (shows current binding) · hold/toggle mode · toggle cleanup · provider picker · Wörterbuch bearbeiten… · permissions status w/ "open System Settings" links · quit.
-- meeting out (P2): `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` → frontmatter `{start, end, duration}` + lines `[HH:MM:SS] Ich|Andere: text` + `## Zusammenfassung` ? if cleanup provider set.
+- meeting out (P2): `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md`, name taken → `<…>_2.md`, `_3`… → frontmatter `{start, end, duration}` + lines `[HH:MM:SS] Ich|Andere: text` + `## Zusammenfassung` ? if cleanup provider set.
 - system audio (P2): `CATapDescription` process tap (all processes, stereo mix) → `AVAudioEngine`-free `AudioUnit` HAL input → PCM buffer stream.
 - cmd: `scripts/bundle.sh` → `build/trace-mem.app` (uses `DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer` if `xcode-select -p` is CLT); stdout also carries `swift build` log, last line = app path ∴ callers `| tail -1`; `scripts/run.sh` → bundle + open.
 - release: `scripts/release.sh <semver>` → `swift test` · release bundle w/ `VERSION` in plist · `build/trace-mem-<v>.zip` (ditto) · tag `v<v>` · `gh release create` w/ notes · bump `packaging/trace-mem.rb` (version, sha256) · push cask to tap repo `t1mdotcom/homebrew-tap` (`Casks/trace-mem.rb`).
@@ -63,6 +63,8 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V20: modifier-only binding held + other key down → recording cancelled (⊥ inject), key event passes through (V13). Release after cancel ⊥ stop.
 - V21: toggle press → start|stop from app recording state, ⊥ own counter in matcher ∴ rejected start (blocked, meeting) ⊥ desync.
 - V22: hotkey capture panel ends any way (captured, Esc, Abbrechen, close button) → local key monitor removed + callback exactly once ∴ global hotkey re-enabled. ⊥ stray capture after close.
+- V23: meeting file ⊥ overwrites existing file (unique name + exclusive create).
+- V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
 
 ## §T Tasks
 
@@ -91,10 +93,13 @@ T20|x|Status model `AppStatus` (phase, notice, blockers permission/model) replac
 T25|x|Matcher: modifier-only + key → `.cancel` (`Dictation.cancel`, ⊥ inject), toggle from app state, `reset()` on tap stop; tests|I.hotkey,V13,V20,V21
 T21|x|Hotkey capture panel: close button + Abbrechen end capture, keycaps of current binding, `.moveToActiveSpace`; tests|I.hotkey capture,V12,V22
 T22|x|Codex provider: drop removed `--quiet`, add `--skip-git-repo-check` (cwd `/`), `--ephemeral`, read-only sandbox; opt-in CLI test `TRACE_MEM_CLI_TESTS=1`|I.cleanup cmd (codex),V2
+T23|x|Data loss: unique meeting filename + `.withoutOverwriting`, settings per-field decode + `Loaded.warning` + `.broken` backup, save errors in status line; tests|I.settings,I.meeting out,V9,V23,V24
 
 ## §B Bugs
 
 id|date|cause|fix
+B10|2026-12-15|`Settings` synthesized `Decodable`: 1 missing \| invalid field (e.g. file w/o `cleanupTimeoutMs`) → whole file → defaults, ⊥ hint; next menu change overwrote file; save errors swallowed by `try?`|V24
+B9|2026-12-15|meeting filename minute precision + `TranscriptWriter.init` atomic write → 2nd meeting same minute overwrote 1st|V23
 B8|2026-12-15|`codex exec --quiet` → codex-cli 0.177.4 "unexpected argument"; also ⊥ `--skip-git-repo-check` while app cwd = `/` → "Not inside a trusted directory" → codex cleanup always fell back to raw|I.cleanup cmd (codex)
 B7|2026-12-15|capture panel close button skipped callback → global hotkey off until menu opened, local monitor alive → next modifier press in app silently saved as hotkey|V22
 B6|2026-12-15|toggle matcher flipped own `isRecording` even when app rejected start; `reset()` never called → 2 presses needed after blocked \| meeting|V21

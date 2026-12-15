@@ -21,7 +21,8 @@ struct TranscriptWriter {
         self.url = url
         self.started = started
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Self.header(start: started, end: nil).write(to: url, atomically: true, encoding: .utf8)
+        // V23: ⊥ overwrite an existing transcript
+        try Data(Self.header(start: started, end: nil).utf8).write(to: url, options: .withoutOverwriting)
     }
 
     mutating func add(_ s: Segment) throws {
@@ -67,9 +68,22 @@ struct TranscriptWriter {
         return h + "---\n\n"
     }
 
+    /// `~/Documents/trace-mem`.
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("trace-mem")
+    }
+
+    /// V23: `<yyyy-MM-dd_HH-mm>.md`; taken by a meeting in the same minute → `_2`, `_3`, …
     static func defaultURL(for date: Date = Date(), in dir: URL? = nil) -> URL {
-        let base = dir ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("trace-mem")
+        let base = dir ?? defaultDirectory
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HH-mm"
-        return base.appendingPathComponent(f.string(from: date) + ".md")
+        let stem = f.string(from: date)
+        var url = base.appendingPathComponent(stem + ".md")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = base.appendingPathComponent("\(stem)_\(n).md")
+            n += 1
+        }
+        return url
     }
 }
