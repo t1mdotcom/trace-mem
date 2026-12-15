@@ -184,14 +184,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// V19: a failed model install is retried by the next hotkey press or meeting start, not only after a restart.
+    private func retryFailedModelInstall() {
+        if status.phase == .idle, status.blockers[.model] != nil, !assetsInstalling { installAssets() }
+    }
+
     // MARK: pipeline (T9): hold → record → release → finalize → inject
 
     private func startRecording() {
-        guard status.canStart, startTask == nil else { // V11
-            // V19: a failed model install is retried by the next press instead of blocking until restart.
-            if status.phase == .idle, status.blockers[.model] != nil, !assetsInstalling { installAssets() }
-            return
-        }
+        guard status.canStart, startTask == nil else { retryFailedModelInstall(); return } // V11
         status.notice = nil
         status.phase = .recording
         indicator.show(status: "…", level: { [unowned self] in dictation.level })
@@ -318,7 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 meetingItem.isEnabled = true
             }
         } else {
-            guard status.canStart else { return } // V11
+            guard status.canStart else { retryFailedModelInstall(); return } // V11
             status.notice = nil
             status.phase = .meeting
             meetingItem.title = "Meeting beenden"

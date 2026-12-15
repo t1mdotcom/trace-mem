@@ -60,7 +60,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V13: hotkey event consumed (⊥ passed to focused app) only when binding matched. All other events pass through untouched.
 - V17: dictation raw → vocab correction before cleanup ∴ V2 fallback & provider `none` still corrected. ⊥ matching window → text unchanged.
 - V18: vocabulary file unreadable (≠ missing) → status line reason, dictation continues uncorrected. ⊥ blocked, ⊥ silent.
-- V19: started action fails (aufnahme, transkription, meeting, cleanup) → reason in status line + icon, phase → idle, next hotkey press | meeting start works. Only blockers stop start: missing permission (V4) | STT model not installed (V6). Failed model install → retried on next hotkey press.
+- V19: started action fails (aufnahme, transkription, meeting, cleanup) → reason in status line + icon, phase → idle, next hotkey press | meeting start works. Only blockers stop start: missing permission (V4) | STT model not installed (V6). Failed model install → retried on next hotkey press | meeting start.
 - V20: modifier-only binding held + other key down → recording cancelled (⊥ inject), key event passes through (V13). Release after cancel ⊥ stop.
 - V21: toggle press → start|stop from app recording state, ⊥ own counter in matcher ∴ rejected start (blocked, meeting) ⊥ desync.
 - V22: hotkey capture panel ends any way (captured, Esc, Abbrechen, close button) → local key monitor removed + callback exactly once ∴ global hotkey re-enabled. ⊥ stray capture after close.
