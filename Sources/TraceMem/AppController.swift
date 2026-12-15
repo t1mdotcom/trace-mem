@@ -21,13 +21,19 @@ struct HotkeyEvent: Equatable, Sendable {
     func cancel() async
 }
 
-/// Meeting recording into a Markdown file (`MeetingSession`).
+/// Meeting recording into a Markdown file (`MeetingSession`). Band levels go straight to the meeting panel.
 @MainActor protocol MeetingRecorder: AnyObject {
     var isRunning: Bool { get }
     /// A source turned silent or was heard again (V32; checked on the host clock, also without buffers).
     var onSilence: (SilenceChange) -> Void { get set }
+    /// A final line of either source was transcribed.
+    var onSegment: (TranscriptWriter.Segment) -> Void { get set }
+    /// `stop` finished the transcript and now waits for the summary provider.
+    var onSummaryStarted: () -> Void { get set }
     func start(locale: Locale, inputDeviceUID: String?) async throws
-    func stop(settings: Settings) async throws -> URL
+    func stop(settings: Settings) async throws -> MeetingResult
+    /// Equalizer bands of `source` at monotonic time `now`; empty while no meeting runs (V27, V34).
+    func levels(_ source: MeetingSource, at now: Double) -> [Float]
 }
 
 /// Floating recording HUD (`IndicatorPanel`). `show` makes it visible; terminal states hide themselves (V28).
@@ -35,6 +41,16 @@ struct HotkeyEvent: Equatable, Sendable {
     func show(_ state: IndicatorState)
     /// Live transcript; stays visible through the later states (O3).
     func update(text: String)
+    func hide()
+}
+
+/// Movable meeting panel (`MeetingPanel`, O11). Visible from meeting start until the result is dismissed.
+@MainActor protocol MeetingIndicator: AnyObject {
+    /// Stop button.
+    var onStop: () -> Void { get set }
+    /// "Datei öffnen" button in the done state.
+    var onOpen: () -> Void { get set }
+    func show(_ state: MeetingPanelState)
     func hide()
 }
 
@@ -109,6 +125,11 @@ final class AppController {
     private let dictation: DictationEngine
     private let meeting: MeetingRecorder
     private let indicator: RecordingIndicator
+    private let meetingPanel: MeetingIndicator
+    private var meetingStart: Task<Void, Never>?
+    private var meetingLive = MeetingLive()
+    /// Finished meeting shown in the panel until the file is opened or the panel closed.
+    private var meetingResult: MeetingResult?
     private let hotkey: HotkeyEventSource
     private let capture: HotkeyCaptureUI
     private let env: AppEnvironment
@@ -121,11 +142,12 @@ final class AppController {
     private var workCounter = 0
 
     init(settings: Settings, dictation: DictationEngine, meeting: MeetingRecorder, indicator: RecordingIndicator,
-         hotkey: HotkeyEventSource, capture: HotkeyCaptureUI, env: AppEnvironment) {
+         meetingPanel: MeetingIndicator, hotkey: HotkeyEventSource, capture: HotkeyCaptureUI, env: AppEnvironment) {
         self.settings = settings
         self.dictation = dictation
         self.meeting = meeting
         self.indicator = indicator
+        self.meetingPanel = meetingPanel
         self.hotkey = hotkey
         self.capture = capture
         self.env = env
@@ -136,6 +158,10 @@ final class AppController {
             if p < 1 { status.setBlocker(.model, "Sprachmodell lädt \(Int(p * 100))%") }
         }
         meeting.onSilence = { [unowned self] change in meetingSilence(change) }
+        meeting.onSegment = { [unowned self] segment in meetingSegment(segment) }
+        meeting.onSummaryStarted = { [unowned self] in if isStoppingMeeting { meetingPanel.show(.summarizing) } }
+        meetingPanel.onStop = { [unowned self] in toggleMeeting() }
+        meetingPanel.onOpen = { [unowned self] in openMeetingFile() }
         hotkey.onEvent = { [unowned self] event in handleHotkey(event) }
     }
 
@@ -347,10 +373,10 @@ final class AppController {
         }
     }
 
-    // MARK: meeting mode (T15/T16)
+    // MARK: meeting mode (T15/T16) and panel (O11): starting → recording → finishing → (summarizing) → done
 
     /// V32: nothing ever heard from a source → likely a missing permission or a muted input; say so in the status
-    /// line until the source is heard.
+    /// line until the source is heard. The panel shows every silent source.
     static func silenceNotice(_ source: MeetingSource) -> String {
         switch source {
         case .me: "Mikrofon stumm – Eingang prüfen"
@@ -366,27 +392,72 @@ final class AppController {
         } else if !change.silent, status.notice == notice {
             status.notice = nil
         }
+        meetingLive.silent[change.source] = change.silent ? change.neverHeard : nil
+        showMeetingLive()
     }
 
+    private func meetingSegment(_ segment: TranscriptWriter.Segment) {
+        guard status.phase == .meeting, let source = MeetingSource(rawValue: segment.speaker) else { return }
+        meetingLive.lines[source, default: 0] += 1
+        showMeetingLive()
+    }
+
+    /// Recording updates only while recording: not during the start, not after stop was pressed.
+    private func showMeetingLive() {
+        guard status.phase == .meeting, meetingStart == nil, !isStoppingMeeting else { return }
+        meetingPanel.show(.recording(meetingLive))
+    }
+
+    /// Menu item, panel stop button and the notify hook. A stop during the start waits for the start.
     func toggleMeeting() {
-        if meeting.isRunning {
-            isStoppingMeeting = true
-            spawn { [unowned self] in
-                do {
-                    let url = try await meeting.stop(settings: settings)
-                    env.open(url)
-                    status.notice = nil
-                    status.phase = .idle
-                } catch { fail("Meeting: \(error.localizedDescription)") }
-                isStoppingMeeting = false
+        guard !isStoppingMeeting else { return }
+        if status.phase == .meeting { stopMeeting() } else { startMeeting() }
+    }
+
+    /// Panel button: open the finished file and dismiss the panel.
+    func openMeetingFile() {
+        guard let result = meetingResult else { return }
+        env.open(result.file)
+        meetingPanel.hide()
+        meetingResult = nil
+    }
+
+    private func startMeeting() {
+        guard status.canStart else { retryFailedModelInstall(); return } // V11
+        status.notice = nil
+        status.phase = .meeting
+        meetingLive = MeetingLive()
+        meetingResult = nil
+        meetingPanel.show(.starting)
+        meetingStart = spawn { [unowned self] in
+            do {
+                try await meeting.start(locale: await env.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID)
+                meetingStart = nil
+                if !isStoppingMeeting { showMeetingLive() }
+            } catch {
+                meetingStart = nil
+                meetingPanel.hide()
+                fail("Meeting: \(error.localizedDescription)")
             }
-        } else {
-            guard status.canStart else { retryFailedModelInstall(); return } // V11
-            status.notice = nil
-            status.phase = .meeting
-            spawn { [unowned self] in
-                do { try await meeting.start(locale: await env.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID) }
-                catch { fail("Meeting: \(error.localizedDescription)") }
+        }
+    }
+
+    private func stopMeeting() {
+        isStoppingMeeting = true
+        meetingPanel.show(.finishing)
+        spawn { [unowned self] in
+            await meetingStart?.value
+            defer { isStoppingMeeting = false }
+            guard status.phase == .meeting, meeting.isRunning else { return } // the start failed and said why
+            do {
+                let result = try await meeting.stop(settings: settings)
+                meetingResult = result
+                meetingPanel.show(.done(result))
+                status.notice = nil
+                status.phase = .idle
+            } catch {
+                meetingPanel.hide()
+                fail("Meeting: \(error.localizedDescription)")
             }
         }
     }

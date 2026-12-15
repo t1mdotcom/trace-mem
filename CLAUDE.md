@@ -20,11 +20,11 @@ Kein `.xcodeproj` anlegen. `Package.swift` ist Xcode-fähig.
 
 - Target macOS 27+, Swift Language Mode 6 mit strikter Concurrency. UI-Klassen sind `@MainActor`. Globale C-Konstanten wie `kAXTrustedCheckOptionPrompt` sind nicht concurrency-safe, String-Literal nutzen.
 - Reine Logik (Matcher, Capture, Settings, Pasteboard-Snapshot) bleibt AppKit-frei und bekommt einen Test in `Tests/TraceMemTests/`. Hardware-nahes (Tap, Mikrofon, Panel) wird manuell getestet.
-- Ablauf- und Zustandslogik (Diktat, Meeting, Status, Hotkey-Matcher, Hotkey-Fenster) gehört in `AppController`, nicht in `AppDelegate` (V26). Der Controller importiert kein AppKit/Speech/AVFoundation und spricht Hardware, UI und Dateien nur über die Ports (`DictationEngine`, `MeetingRecorder`, `RecordingIndicator`, `HotkeyEventSource`, `HotkeyCaptureUI`, `AppEnvironment`). Neue Abläufe bekommen einen Test mit Fakes in `AppControllerTests`.
+- Ablauf- und Zustandslogik (Diktat, Meeting, Status, Hotkey-Matcher, Hotkey-Fenster) gehört in `AppController`, nicht in `AppDelegate` (V26). Der Controller importiert kein AppKit/Speech/AVFoundation und spricht Hardware, UI und Dateien nur über die Ports (`DictationEngine`, `MeetingRecorder`, `RecordingIndicator`, `MeetingIndicator`, `HotkeyEventSource`, `HotkeyCaptureUI`, `AppEnvironment`). Neue Abläufe bekommen einen Test mit Fakes in `AppControllerTests`.
 - Keine neuen SPM-Dependencies ohne Eintrag in `SPEC.md §C`.
 - Audio verlässt nie das Gerät (V1). Nur Text darf an `claude`/`codex` CLI gehen.
 - Bei Fehlern im Controller `fail(grund)` aufrufen (setzt `status.fail`, zeigt den Grund im HUD und optional als Mitteilung, V28), sonst `status.notice`, damit der Grund in der Menü-Statuszeile steht (V4). Blockiert wird nur bei fehlender Berechtigung oder fehlendem Sprachmodell (`status.setBlocker`, V19); ein einzelner Fehler sperrt den Hotkey nie. Kein stilles Fehlschlagen.
-- HUD-Zustände laufen nur über `RecordingIndicator.show(IndicatorState)` aus dem Controller; Equalizer und Display-Link nur während einer Aufnahme (V27), bei „Bewegung reduzieren“ keine Animationen (V29).
+- HUD-Zustände laufen nur über `RecordingIndicator.show(IndicatorState)` aus dem Controller; Equalizer und Display-Link nur während einer Aufnahme (V27), bei „Bewegung reduzieren“ keine Animationen (V29). Das Meeting-Panel genauso über `MeetingIndicator.show(MeetingPanelState)`; seine FFT läuft im `SpectrumWorker`-Actor, nicht auf dem Main Actor, und nur solange ein Meeting läuft (V34).
 - Deutsch für Nutzertexte in der UI, Englisch für Code, Kommentare und Commit-Subjects. Commit-Body deutsch.
 
 ## Signatur und TCC

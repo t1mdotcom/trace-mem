@@ -11,6 +11,11 @@ final class MeetingSession: MeetingRecorder {
     private(set) var fileURL: URL?
     var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
     var onSilence: (SilenceChange) -> Void = { _ in }
+    var onSummaryStarted: () -> Void = {}
+
+    /// Equalizer bands per source for the meeting panel (V34: FFT off the main actor, only while recording).
+    private let bandCount: Int
+    private var meters: [MeetingSource: MeetingMeter] = [:]
 
     private var writer: TranscriptWriter?
     private var clock = MeetingClock(origin: 0)
@@ -23,12 +28,17 @@ final class MeetingSession: MeetingRecorder {
     private var pumpTasks: [Task<Void, Never>] = []   // never awaited: input sequences don't end on cancel
     private var resultTasks: [Task<Void, Never>] = [] // end when analyzers finish
 
+    init(bandCount: Int) { self.bandCount = bandCount }
+
+    func levels(_ source: MeetingSource, at now: Double) -> [Float] { meters[source]?.levels(at: now) ?? [] }
+
     func start(locale: Locale, inputDeviceUID: String?) async throws {
         guard !isRunning else { return } // V11
         Diag.log("meeting start")
         let started = Date()
         clock = MeetingClock(origin: HostClock.now)
         silence = SilenceMonitor()
+        meters = Dictionary(uniqueKeysWithValues: MeetingSource.allCases.map { ($0, MeetingMeter(bandCount: bandCount)) })
         let url = TranscriptWriter.defaultURL(for: started)
         writer = try TranscriptWriter(url: url, started: started)
         fileURL = url
@@ -98,7 +108,7 @@ final class MeetingSession: MeetingRecorder {
     }
 
     /// Finalizes both streams, writes summary (if provider set), returns the file.
-    func stop(settings: Settings) async throws -> URL {
+    func stop(settings: Settings) async throws -> MeetingResult {
         guard isRunning, let url = fileURL else { throw NSError(domain: "trace-mem", code: 2) }
         Diag.log("meeting stop")
         isRunning = false
@@ -107,6 +117,7 @@ final class MeetingSession: MeetingRecorder {
         systemTap?.stop()
         continuations.forEach { $0.finish() }
         pumpTasks.forEach { $0.cancel() }
+        finishMeters()
         for a in analyzers {
             do { try await a.finalizeAndFinishThroughEndOfInput() } catch { Diag.error("finalize: \(error)") }
         }
@@ -117,11 +128,18 @@ final class MeetingSession: MeetingRecorder {
         var w = writer!
         try w.finish(summary: nil)
         let transcript = TranscriptWriter.body(w.written)
+        if (settings.summaryProvider ?? settings.provider) != .none, !w.written.isEmpty { onSummaryStarted() }
         let s = await Cleanup.summarize(transcript, settings: settings)
+        let note = s.failure.map { "Zusammenfassung übersprungen: \($0.description)" }
         if let f = s.failure { Diag.error("summary skipped: \(f.description)") }
-        try w.finish(summary: s.text ?? s.failure.map { "_Zusammenfassung übersprungen: \($0.description)_" }, ended: Date())
+        try w.finish(summary: s.text ?? note.map { "_\($0)_" }, ended: Date())
         await teardown()
-        return url
+        return MeetingResult(file: url, summaryNote: note)
+    }
+
+    private func finishMeters() {
+        meters.values.forEach { $0.finish() }
+        meters = [:]
     }
 
     private static func makeTranscriber(_ locale: Locale) -> SpeechTranscriber {
@@ -138,6 +156,7 @@ final class MeetingSession: MeetingRecorder {
         let duration = given.isFinite && given > 0 ? given : Double(buffer.frameLength) / buffer.format.sampleRate
         let start = input.bufferStartTime?.seconds
         let audio = clock.captured(.me, audio: start?.isFinite == true ? start : nil, duration: duration, at: .end(HostClock.now))
+        meters[.me]?.ingest(buffer)
         heard(.me, peak: buffer.firstChannelPeak, audio: audio)
     }
 
@@ -145,6 +164,7 @@ final class MeetingSession: MeetingRecorder {
     private func capturedSystem(_ chunk: SystemAudioTap.Chunk, audio: Double) {
         let duration = Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate
         clock.captured(.others, audio: audio, duration: duration, at: .start(chunk.hostTime))
+        meters[.others]?.ingest(chunk.buffer)
         heard(.others, peak: chunk.buffer.firstChannelPeak, audio: audio)
     }
 
@@ -203,6 +223,7 @@ final class MeetingSession: MeetingRecorder {
 
     private func teardown() async {
         silenceTask?.cancel()
+        finishMeters()
         micProvider?.captureSession.stopRunning()
         systemTap?.stop()
         continuations.forEach { $0.finish() }

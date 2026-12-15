@@ -27,11 +27,16 @@ final class EqualizerView: NSView {
         var top = RGB(r: 1, g: 0.52, b: 0.95)
         var peak = RGB(r: 1, g: 0.85, b: 0.98)
         var unlitAlpha: CGFloat = 0.11
+        /// Display link rate while animating (Reduce Motion: 4–10 fps regardless).
+        var maxFPS: Float = 60
 
         var barsHeight: CGFloat { CGFloat(segments) * (segmentHeight + segmentGap) - segmentGap }
         var width: CGFloat { CGFloat(bandCount) * (barWidth + barGap) - barGap }
 
         static let hud = Style()
+        /// Narrow strip per source in the meeting panel (Ich / Andere).
+        static let meeting = Style(bandCount: 32, segments: 8, barWidth: 6, barGap: 3, segmentHeight: 2.4, segmentGap: 1.2,
+                                   reflectionHeight: 7, maxFPS: 30) // two strips for an hour: half the frames
     }
 
     let style: Style
@@ -102,7 +107,7 @@ final class EqualizerView: NSView {
         let l = displayLink(target: self, selector: #selector(tick(_:)))
         l.preferredFrameRateRange = reduceMotion
             ? CAFrameRateRange(minimum: 4, maximum: 10, preferred: 8)
-            : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            : CAFrameRateRange(minimum: min(30, style.maxFPS), maximum: style.maxFPS, preferred: style.maxFPS)
         l.add(to: .main, forMode: .common)
         link = l
     }

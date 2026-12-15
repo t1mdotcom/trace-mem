@@ -135,54 +135,38 @@ final class SpectrumAnalyzer {
     }
 }
 
-/// Band frames from incoming audio, handed out at their real-time rate (V27). Audio arrives in chunks
-/// (tens to hundreds of ms); frames queue up and the display consumes one per hop, so bars move smoothly.
-/// Main actor: written by the dictation input pump, read by the equalizer's display link.
-@MainActor
-final class SpectrumFeed {
+/// Hands out queued band frames at their real-time rate: one per hop of the producing analyzer. Audio arrives in
+/// chunks (tens to hundreds of ms); the display consumes one frame per hop, so bars move smoothly. Pure value; the
+/// owner decides the isolation (`SpectrumFeed` on the main actor, `MeetingMeter` behind a lock).
+struct SpectrumPacer: Sendable {
     let bandCount: Int
     /// Older frames beyond this are dropped so the display never lags behind the voice by much.
     static let maxQueued = 6
-    private var analyzer: SpectrumAnalyzer?
+    /// Seconds of audio per frame (analyzer hop).
+    var hopDuration = 0.032
     private var queue: [[Float]] = []
     private var current: [Float]
     private var clock: Double?
-    private var scratch: [Float] = []
 
     init(bandCount: Int) {
         self.bandCount = bandCount
         current = [Float](repeating: 0, count: bandCount)
     }
 
-    private var hopDuration: Double {
-        analyzer.map { Double($0.hopSize) / $0.sampleRate } ?? 0.032
-    }
-
     /// New recording: forget queued frames and the previous level.
-    func reset() {
+    mutating func reset() {
         queue.removeAll(keepingCapacity: true)
         current = [Float](repeating: 0, count: bandCount)
         clock = nil
     }
 
-    func ingest(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) {
-        if analyzer?.sampleRate != sampleRate { analyzer = SpectrumAnalyzer(bandCount: bandCount, sampleRate: sampleRate) }
-        analyzer!.push(samples) { queue.append($0) }
+    mutating func push(_ frame: [Float]) {
+        queue.append(frame)
         if queue.count > Self.maxQueued { queue.removeFirst(queue.count - Self.maxQueued) }
     }
 
-    /// Copies every `stride`-th sample into a reused buffer first (interleaved or integer input).
-    func ingest(count: Int, sampleRate: Double, fill: (UnsafeMutableBufferPointer<Float>) -> Void) {
-        if scratch.count < count { scratch = [Float](repeating: 0, count: count) }
-        scratch.withUnsafeMutableBufferPointer { buf in
-            let slice = UnsafeMutableBufferPointer(rebasing: buf[0..<count])
-            fill(slice)
-            ingest(UnsafeBufferPointer(slice), sampleRate: sampleRate)
-        }
-    }
-
     /// Levels to show at `now` (monotonic seconds). No new audio for a few hops → silence, so the bars fall.
-    func levels(at now: Double) -> [Float] {
+    mutating func levels(at now: Double) -> [Float] {
         let hop = hopDuration
         guard let last = clock else {
             if !queue.isEmpty { current = queue.removeFirst(); clock = now }
@@ -200,6 +184,46 @@ final class SpectrumFeed {
         clock = take == due ? last + Double(due) * hop : now
         return current
     }
+}
+
+/// Band frames from incoming audio, handed out at their real-time rate (V27).
+/// Main actor: written by the dictation input pump, read by the equalizer's display link.
+@MainActor
+final class SpectrumFeed {
+    let bandCount: Int
+    static let maxQueued = SpectrumPacer.maxQueued
+    private var analyzer: SpectrumAnalyzer?
+    private var pacer: SpectrumPacer
+    private var scratch: [Float] = []
+
+    init(bandCount: Int) {
+        self.bandCount = bandCount
+        pacer = SpectrumPacer(bandCount: bandCount)
+    }
+
+    /// New recording: forget queued frames and the previous level.
+    func reset() { pacer.reset() }
+
+    func ingest(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) {
+        if analyzer?.sampleRate != sampleRate {
+            let a = SpectrumAnalyzer(bandCount: bandCount, sampleRate: sampleRate)
+            analyzer = a
+            pacer.hopDuration = Double(a.hopSize) / sampleRate
+        }
+        analyzer!.push(samples) { pacer.push($0) }
+    }
+
+    /// Copies every `stride`-th sample into a reused buffer first (interleaved or integer input).
+    func ingest(count: Int, sampleRate: Double, fill: (UnsafeMutableBufferPointer<Float>) -> Void) {
+        if scratch.count < count { scratch = [Float](repeating: 0, count: count) }
+        scratch.withUnsafeMutableBufferPointer { buf in
+            let slice = UnsafeMutableBufferPointer(rebasing: buf[0..<count])
+            fill(slice)
+            ingest(UnsafeBufferPointer(slice), sampleRate: sampleRate)
+        }
+    }
+
+    func levels(at now: Double) -> [Float] { pacer.levels(at: now) }
 }
 
 /// Meter ballistics per band: fast attack, slower release, peak hold that then falls at a fixed rate.

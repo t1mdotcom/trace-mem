@@ -47,3 +47,20 @@ extension AVAudioPCMBuffer {
         return 0
     }
 }
+
+extension AVAudioPCMBuffer {
+    /// Copy of the first channel as float (float or 16-bit, interleaved or not); nil for other formats. Only reads.
+    func firstChannelSamples() -> [Float]? {
+        let count = Int(frameLength)
+        guard count > 0 else { return nil }
+        let stride = format.isInterleaved ? Int(format.channelCount) : 1
+        if let data = floatChannelData {
+            if stride == 1 { return Array(UnsafeBufferPointer(start: data[0], count: count)) }
+            return (0..<count).map { data[0][$0 * stride] }
+        }
+        if let data = int16ChannelData {
+            return (0..<count).map { Float(data[0][$0 * stride]) / 32768 }
+        }
+        return nil
+    }
+}

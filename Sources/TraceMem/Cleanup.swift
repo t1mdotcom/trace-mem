@@ -82,6 +82,9 @@ enum Cleanup {
     }
 
     /// Meeting summary; nil when provider is off or generation fails (reason logged).
+    /// Longest a meeting summary may take; the meeting panel shows the elapsed time against it.
+    static let summaryTimeout: Duration = .seconds(90)
+
     static func summarize(_ transcript: String, settings: Settings) async -> (text: String?, failure: Failure?) {
         var effective = settings
         effective.provider = settings.summaryProvider ?? settings.provider
@@ -89,7 +92,7 @@ enum Cleanup {
         guard settings.provider != .none, !transcript.isEmpty else { return (nil, nil) }
         do {
             // ponytail: Apple on-device context is small (~4k tokens); long meetings fail → no summary. Chunking later if needed.
-            let out = try await withTimeout(.seconds(90)) {
+            let out = try await withTimeout(summaryTimeout) {
                 try await generate(instructions: summaryInstructions, input: transcript, settings: settings)
             }
             let t = out.trimmingCharacters(in: .whitespacesAndNewlines)

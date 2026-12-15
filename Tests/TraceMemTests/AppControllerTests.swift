@@ -59,20 +59,55 @@ private struct FakeError: LocalizedError {
 @MainActor private final class FakeMeeting: MeetingRecorder {
     private(set) var isRunning = false
     var onSilence: (SilenceChange) -> Void = { _ in }
+    var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
+    var onSummaryStarted: () -> Void = {}
     var startError: Error?
-    var starts = 0
+    var stopError: Error?
+    /// `stop` reports the summary phase (a summary provider is set).
+    var summarizes = false
+    var summaryNote: String?
+    var starts = 0, stops = 0
     let file = URL(fileURLWithPath: "/tmp/meeting.md")
+    /// Holds `start` until `releaseStart()` (stop pressed while mic and tap still open).
+    var holdStart = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
 
     func start(locale: Locale, inputDeviceUID: String?) async throws {
         starts += 1
+        if holdStart { await withCheckedContinuation { startWaiters.append($0) } }
         if let startError { throw startError }
         isRunning = true
     }
 
-    func stop(settings: Settings) async throws -> URL {
-        isRunning = false
-        return file
+    func releaseStart() {
+        holdStart = false
+        startWaiters.forEach { $0.resume() }
+        startWaiters = []
     }
+
+    func stop(settings: Settings) async throws -> MeetingResult {
+        stops += 1
+        if summarizes { onSummaryStarted() }
+        isRunning = false
+        if let stopError { throw stopError }
+        return MeetingResult(file: file, summaryNote: summaryNote)
+    }
+
+    func levels(_ source: MeetingSource, at now: Double) -> [Float] { [] }
+
+    func segment(_ source: MeetingSource, at start: Double) {
+        onSegment(TranscriptWriter.Segment(start: start, speaker: source.rawValue, text: "…"))
+    }
+}
+
+@MainActor private final class FakeMeetingPanel: MeetingIndicator {
+    var onStop: () -> Void = {}
+    var onOpen: () -> Void = {}
+    /// nil = hidden.
+    private(set) var state: MeetingPanelState?
+    private(set) var states: [MeetingPanelState] = []
+    func show(_ state: MeetingPanelState) { self.state = state; states.append(state) }
+    func hide() { state = nil }
 }
 
 @MainActor private final class FakeIndicator: RecordingIndicator {
@@ -176,6 +211,7 @@ private struct FakeError: LocalizedError {
     let dictation = FakeDictation()
     let meeting = FakeMeeting()
     let indicator = FakeIndicator()
+    let meetingPanel = FakeMeetingPanel()
     let tap = FakeTap()
     let capture = FakeCapture()
     let env = FakeEnvironment()
@@ -187,7 +223,7 @@ private struct FakeError: LocalizedError {
         settings.provider = .none
         configure(&settings)
         controller = AppController(settings: settings, dictation: dictation, meeting: meeting, indicator: indicator,
-                                   hotkey: tap, capture: capture, env: env)
+                                   meetingPanel: meetingPanel, hotkey: tap, capture: capture, env: env)
         controller.permissionsChanged(allGranted: accessibility, accessibilityGranted: accessibility)
         controller.launch(settingsWarning: nil)
         await controller.settle()
@@ -409,7 +445,7 @@ private struct FakeError: LocalizedError {
     #expect(h.controller.isStoppingMeeting)
     await h.controller.settle()
     #expect(!h.controller.isStoppingMeeting)
-    #expect(h.env.opened == [h.meeting.file])
+    #expect(h.env.opened.isEmpty) // the panel offers the file instead of opening it unasked
     #expect(h.controller.status.phase == .idle)
 
     h.dictation.stopResult = .success("nach dem Meeting")
@@ -425,6 +461,9 @@ private struct FakeError: LocalizedError {
     await h.controller.settle()
     #expect(!h.controller.isMeetingActive)
     #expect(h.controller.status.title == "Bereit – Meeting: Kein Mikrofon gefunden")
+    #expect(h.meetingPanel.states == [.starting])
+    #expect(h.meetingPanel.state == nil) // the HUD shows the reason (V28), the panel goes away
+    #expect(h.indicator.state == .failed("Meeting: Kein Mikrofon gefunden"))
 
     await h.dictate()
     #expect(h.dictation.starts == 1)
@@ -445,6 +484,71 @@ private struct FakeError: LocalizedError {
     #expect(h.controller.status.notice != nil)
     h.meeting.onSilence(SilenceChange(source: .others, silent: false, neverHeard: false))
     #expect(h.controller.status.title == "Meeting läuft…")
+    #expect(h.meetingPanel.state == .recording(MeetingLive())) // hint gone once both are heard
+}
+
+// MARK: meeting panel (O11)
+
+@MainActor @Test func meetingPanelFollowsStartSegmentsStopAndSummary() async {
+    let h = await Harness()
+    h.meeting.summarizes = true
+    h.meeting.summaryNote = "Zusammenfassung übersprungen: Timeout"
+    h.controller.toggleMeeting()
+    #expect(h.meetingPanel.state == .starting)
+    await h.controller.settle()
+    #expect(h.meetingPanel.state == .recording(MeetingLive()))
+
+    h.meeting.segment(.me, at: 1)
+    h.meeting.segment(.others, at: 4)
+    h.meeting.segment(.me, at: 9)
+    h.meeting.onSilence(SilenceChange(source: .others, silent: true, neverHeard: false))
+    #expect(h.meetingPanel.state == .recording(MeetingLive(silent: [.others: false], lines: [.me: 2, .others: 1])))
+    #expect(h.meetingPanel.state?.message == "Andere: seit 30 s still")
+
+    h.meetingPanel.onStop() // stop button
+    #expect(h.meetingPanel.state == .finishing)
+    #expect(h.controller.isStoppingMeeting)
+    await h.controller.settle()
+    let result = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: Timeout")
+    #expect(Array(h.meetingPanel.states.suffix(3)) == [.finishing, .summarizing, .done(result)])
+    #expect(h.controller.status.phase == .idle)
+    #expect(h.env.opened.isEmpty)
+
+    h.meeting.segment(.me, at: 12) // a late callback after the end changes nothing
+    #expect(h.meetingPanel.state == .done(result))
+    h.meetingPanel.onOpen()
+    #expect(h.env.opened == [h.meeting.file])
+    #expect(h.meetingPanel.state == nil)
+}
+
+@MainActor @Test func stopDuringMeetingStartWaitsForTheStart() async {
+    let h = await Harness()
+    h.meeting.holdStart = true
+    h.controller.toggleMeeting()
+    await Task.yield()
+    h.meetingPanel.onStop() // mic and tap still opening
+    #expect(h.meetingPanel.state == .finishing)
+    h.controller.toggleMeeting() // ⊥ second stop while stopping
+    h.meeting.releaseStart()
+    await h.controller.settle()
+    #expect(h.meeting.starts == 1)
+    #expect(h.meeting.stops == 1)
+    #expect(h.meetingPanel.state == .done(MeetingResult(file: h.meeting.file)))
+    #expect(!h.meetingPanel.states.contains { if case .recording = $0 { true } else { false } })
+    #expect(h.controller.status.phase == .idle)
+}
+
+@MainActor @Test func failedMeetingStopHidesPanelAndShowsReason() async {
+    let h = await Harness()
+    h.meeting.stopError = FakeError("Datei nicht beschreibbar")
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    #expect(h.meetingPanel.state == nil)
+    #expect(h.indicator.state == .failed("Meeting: Datei nicht beschreibbar"))
+    #expect(h.controller.status.phase == .idle)
+    #expect(!h.controller.isStoppingMeeting)
 }
 
 // MARK: F4 / B6 / V21: toggle mode follows the app state
