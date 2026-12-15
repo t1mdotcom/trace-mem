@@ -13,9 +13,14 @@ struct TranscriptWriter {
     let started: Date
     /// Segments arriving later than this many seconds after the newest one are assumed not to reorder anything.
     var reorderWindow: TimeInterval = 10
+    /// A hold older than this (vs the newest segment) no longer stops writing: V9 beats order.
+    var maxHold: TimeInterval = 120
 
     private(set) var written: [Segment] = []
     private var pending: [Segment] = []
+    private var newest: TimeInterval = -.infinity
+    /// Speakers with a turn in progress (volatile result) and where it started: nothing after that is written yet.
+    private var holds: [String: TimeInterval] = [:]
 
     init(url: URL, started: Date = Date()) throws {
         self.url = url
@@ -26,10 +31,24 @@ struct TranscriptWriter {
     }
 
     mutating func add(_ s: Segment) throws {
-        guard !s.text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        pending.append(s)
-        let newest = pending.map(\.start).max() ?? 0
-        try flush(upTo: newest - reorderWindow)
+        holds[s.speaker] = nil // final result: this speaker's turn so far is complete
+        if !s.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            pending.append(s)
+            newest = max(newest, s.start)
+        }
+        try flush(upTo: limit)
+    }
+
+    /// `speaker` is mid-turn since `start` (volatile result), nil = turn ended. Lines from `start` on stay pending,
+    /// so a long turn that finalizes late still lands before later lines of the other speaker (V10, V31).
+    mutating func hold(_ speaker: String, from start: TimeInterval?) throws {
+        holds[speaker] = start
+        if start == nil { try flush(upTo: limit) }
+    }
+
+    private var limit: TimeInterval {
+        let open = holds.values.filter { $0 >= newest - maxHold }.min() ?? .infinity
+        return min(newest - reorderWindow, open - 0.001)
     }
 
     /// Flushes everything and rewrites the file with end/duration + optional summary.

@@ -1,34 +1,34 @@
 import AVFoundation
 import Foundation
 import Speech
-import os
 
 /// Mic ("Ich") + system audio ("Andere") → two SpeechTranscribers → one chronological Markdown file.
+/// V31: every buffer's capture time on the host clock is recorded per source (`MeetingClock`); results are mapped
+/// back through it, so gaps in the system tap do not shift later lines.
 @MainActor
 final class MeetingSession: MeetingRecorder {
-    private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "meeting")
-
     private(set) var isRunning = false
     private(set) var fileURL: URL?
     var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
-    /// Non-fatal problems while running (e.g. system audio silent → permission missing).
-    var onWarning: (String?) -> Void = { _ in }
+    var onSilence: (SilenceChange) -> Void = { _ in }
 
     private var writer: TranscriptWriter?
-    private var started = Date()
+    private var clock = MeetingClock(origin: 0)
+    private var silence = SilenceMonitor()
+    private var silenceTask: Task<Void, Never>?
     private var micProvider: CaptureInputSequenceProvider?
     private var systemTap: SystemAudioTap?
     private var analyzers: [SpeechAnalyzer] = []
     private var continuations: [AsyncStream<AnalyzerInput>.Continuation] = []
-    /// Per-speaker offset (seconds) that maps a stream's audio time to seconds since session start.
-    private let origins = OSAllocatedUnfairLock<[String: Double]>(initialState: [:])
     private var pumpTasks: [Task<Void, Never>] = []   // never awaited: input sequences don't end on cancel
     private var resultTasks: [Task<Void, Never>] = [] // end when analyzers finish
 
     func start(locale: Locale, inputDeviceUID: String?) async throws {
         guard !isRunning else { return } // V11
         Diag.log("meeting start")
-        started = Date()
+        let started = Date()
+        clock = MeetingClock(origin: HostClock.now)
+        silence = SilenceMonitor()
         let url = TranscriptWriter.defaultURL(for: started)
         writer = try TranscriptWriter(url: url, started: started)
         fileURL = url
@@ -41,23 +41,18 @@ final class MeetingSession: MeetingRecorder {
             let provider = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: [micT])
             let (micStream, micCont) = AsyncStream<AnalyzerInput>.makeStream()
             continuations.append(micCont)
-            let origins = origins, started = started
-            pumpTasks.append(Task {
+            pumpTasks.append(Task { [weak self] in
                 do {
-                    for try await i in provider.analyzerInputs {
+                    for try await input in provider.analyzerInputs {
                         if Task.isCancelled { break }
-                        origins.withLock { o in
-                            if o["Ich"] == nil {
-                                o["Ich"] = (i.bufferStartTime?.seconds ?? 0) - Date().timeIntervalSince(started)
-                            }
-                        }
-                        micCont.yield(i)
+                        self?.capturedMic(input)
+                        micCont.yield(input)
                     }
                 } catch { Diag.error("mic pump: \(error)") }
                 micCont.finish()
             })
             let micA = SpeechAnalyzer(modules: [micT])
-            resultTasks.append(resultsTask(micT, speaker: "Ich"))
+            resultTasks.append(resultsTask(micT, source: .me))
             try await micA.start(inputSequence: micStream)
             if !provider.captureSession.isRunning { provider.captureSession.startRunning() }
             micProvider = provider
@@ -71,43 +66,23 @@ final class MeetingSession: MeetingRecorder {
             let (sysStream, sysCont) = AsyncStream<AnalyzerInput>.makeStream()
             continuations.append(sysCont)
             let rate = tap.format.sampleRate
-            pumpTasks.append(Task {
-                var n = 0, sampleTime: AVAudioFramePosition = 0, yielded = 0, peak: Float = 0
-                var everHeard = false, warned = false
-                origins.withLock { $0["Andere"] = -Date().timeIntervalSince(started) }
+            pumpTasks.append(Task { [weak self] in
+                // The analyzer gets contiguous audio (silent gaps spliced out); the clock keeps the real times.
+                var sampleTime: AVAudioFramePosition = 0
                 for await chunk in tap.buffers {
                     if Task.isCancelled { break }
-                    n += 1
-                    if let ch = chunk.buffer.floatChannelData {
-                        let len = Int(chunk.buffer.frameLength) * Int(chunk.buffer.format.channelCount)
-                        for k in 0..<len { peak = max(peak, abs(ch[0][k])) }
-                    }
+                    self?.capturedSystem(chunk, audio: Double(sampleTime) / rate)
                     do {
                         let inputs = try converter.convert(chunk.buffer, at: AVAudioTime(sampleTime: sampleTime, atRate: rate))
-                        yielded += inputs.count
                         for i in inputs { sysCont.yield(i) }
                     } catch { Diag.error("convert: \(error)") }
                     sampleTime += AVAudioFramePosition(chunk.buffer.frameLength)
-                    if peak > 0, !everHeard {
-                        everHeard = true
-                        if warned { await MainActor.run { [weak self] in self?.onWarning(nil) } }
-                    }
-                    if n % 500 == 0 {
-                        Diag.log("system tap: \(n) chunks, peak \(peak), inputs yielded \(yielded)")
-                        // ~30s of pure zeros = TCC "System Audio Recording" denied (macOS delivers silence, no error).
-                        if n == 3000, !everHeard {
-                            warned = true
-                            Diag.error("system tap silent for 30s – Systemaudio-Freigabe fehlt?")
-                            await MainActor.run { [weak self] in self?.onWarning("Systemaudio stumm – Freigabe in Systemeinstellungen prüfen") }
-                        }
-                        peak = 0
-                    }
                 }
                 for i in (try? converter.flush()) ?? [] { sysCont.yield(i) }
                 sysCont.finish()
             })
             let sysA = SpeechAnalyzer(modules: [sysT])
-            resultTasks.append(resultsTask(sysT, speaker: "Andere"))
+            resultTasks.append(resultsTask(sysT, source: .others))
             try await sysA.start(inputSequence: sysStream)
             try tap.start()
             systemTap = tap
@@ -115,6 +90,7 @@ final class MeetingSession: MeetingRecorder {
             Diag.log("meeting: system tap running \(tap.format)")
 
             isRunning = true
+            startSilenceChecks()
         } catch {
             await teardown()
             throw error
@@ -126,6 +102,7 @@ final class MeetingSession: MeetingRecorder {
         guard isRunning, let url = fileURL else { throw NSError(domain: "trace-mem", code: 2) }
         Diag.log("meeting stop")
         isRunning = false
+        silenceTask?.cancel()
         micProvider?.captureSession.stopRunning()
         systemTap?.stop()
         continuations.forEach { $0.finish() }
@@ -152,18 +129,63 @@ final class MeetingSession: MeetingRecorder {
         SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
     }
 
-    private func resultsTask(_ t: SpeechTranscriber, speaker: String) -> Task<Void, Never> {
+    // MARK: clock (V31) and silence (V32)
+
+    /// Mic buffers arrive right after they were captured: host time of the arrival = their last frame.
+    private func capturedMic(_ input: AnalyzerInput) {
+        let buffer = (input as PCMBufferCarrier).buffer
+        let given = input.bufferDuration.seconds
+        let duration = given.isFinite && given > 0 ? given : Double(buffer.frameLength) / buffer.format.sampleRate
+        let start = input.bufferStartTime?.seconds
+        let audio = clock.captured(.me, audio: start?.isFinite == true ? start : nil, duration: duration, at: .end(HostClock.now))
+        heard(.me, peak: buffer.firstChannelPeak, audio: audio)
+    }
+
+    /// System tap chunks carry the host time of their first frame.
+    private func capturedSystem(_ chunk: SystemAudioTap.Chunk, audio: Double) {
+        let duration = Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate
+        clock.captured(.others, audio: audio, duration: duration, at: .start(chunk.hostTime))
+        heard(.others, peak: chunk.buffer.firstChannelPeak, audio: audio)
+    }
+
+    private func heard(_ source: MeetingSource, peak: Float, audio: Double) {
+        guard let t = clock.meetingTime(source, audio: audio), let change = silence.observe(source, peak: peak, at: t) else { return }
+        report(change)
+    }
+
+    /// Once per second on the host clock, independent of buffers: a source that delivers nothing turns silent too.
+    private func startSilenceChecks() {
+        silenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, isRunning else { continue }
+                for change in silence.check(at: clock.seconds(at: HostClock.now)) { report(change) }
+            }
+        }
+    }
+
+    private func report(_ change: SilenceChange) {
+        Diag.log("meeting: \(change.source.rawValue) \(change.silent ? "silent" : "heard again")\(change.neverHeard ? " (never heard)" : "")")
+        onSilence(change)
+    }
+
+    // MARK: results
+
+    private func resultsTask(_ t: SpeechTranscriber, source: MeetingSource) -> Task<Void, Never> {
         Task { [weak self] in
             do {
                 for try await r in t.results {
-                    guard r.isFinal else { continue }
-                    let origin = self?.origins.withLock { $0[speaker] } ?? 0
-                    let seg = TranscriptWriter.Segment(start: r.range.start.seconds - origin, speaker: speaker,
-                                                       text: String(r.text.characters).trimmingCharacters(in: .whitespacesAndNewlines))
-                    self?.record(seg)
+                    guard let self else { break }
+                    let text = String(r.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let start = clock.meetingTime(source, audio: r.range.start.seconds) ?? 0
+                    if r.isFinal {
+                        record(TranscriptWriter.Segment(start: start, speaker: source.rawValue, text: text))
+                    } else {
+                        hold(source, from: text.isEmpty ? nil : start)
+                    }
                 }
-            } catch { Diag.error("\(speaker) results: \(error)") }
-            Diag.log("\(speaker) results ended")
+            } catch { Diag.error("\(source.rawValue) results: \(error)") }
+            Diag.log("\(source.rawValue) results ended")
         }
     }
 
@@ -173,13 +195,21 @@ final class MeetingSession: MeetingRecorder {
         catch { Diag.error("write: \(error)") }
     }
 
+    /// A volatile result: `source` is mid-turn since `start` (V31: later lines wait for it).
+    private func hold(_ source: MeetingSource, from start: TimeInterval?) {
+        do { try writer?.hold(source.rawValue, from: start) }
+        catch { Diag.error("write: \(error)") }
+    }
+
     private func teardown() async {
+        silenceTask?.cancel()
         micProvider?.captureSession.stopRunning()
         systemTap?.stop()
         continuations.forEach { $0.finish() }
         pumpTasks.forEach { $0.cancel() }
         resultTasks.forEach { $0.cancel() }
         micProvider = nil; systemTap = nil; analyzers = []; continuations = []; pumpTasks = []; resultTasks = []
+        silenceTask = nil
         isRunning = false
     }
 }

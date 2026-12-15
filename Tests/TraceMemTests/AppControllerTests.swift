@@ -58,7 +58,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor private final class FakeMeeting: MeetingRecorder {
     private(set) var isRunning = false
-    var onWarning: (String?) -> Void = { _ in }
+    var onSilence: (SilenceChange) -> Void = { _ in }
     var startError: Error?
     var starts = 0
     let file = URL(fileURLWithPath: "/tmp/meeting.md")
@@ -428,6 +428,23 @@ private struct FakeError: LocalizedError {
 
     await h.dictate()
     #expect(h.dictation.starts == 1)
+}
+
+/// V32: nothing ever heard from the system tap → reason in the status line until audio arrives; a source that was
+/// heard before and then pauses is no permission problem.
+@MainActor @Test func silentSystemAudioShowsNoticeUntilHeard() async {
+    let h = await Harness()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+
+    h.meeting.onSilence(SilenceChange(source: .me, silent: true, neverHeard: false))
+    #expect(h.controller.status.title == "Meeting läuft…")
+    h.meeting.onSilence(SilenceChange(source: .others, silent: true, neverHeard: true))
+    #expect(h.controller.status.title == "Meeting läuft… – Systemaudio stumm – Freigabe in Systemeinstellungen prüfen")
+    h.meeting.onSilence(SilenceChange(source: .me, silent: false, neverHeard: false)) // other source: notice stays
+    #expect(h.controller.status.notice != nil)
+    h.meeting.onSilence(SilenceChange(source: .others, silent: false, neverHeard: false))
+    #expect(h.controller.status.title == "Meeting läuft…")
 }
 
 // MARK: F4 / B6 / V21: toggle mode follows the app state

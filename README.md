@@ -22,7 +22,7 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 | Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
-**Meeting beenden** schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig und öffnet die Datei. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Segmente werden nach Startzeit sortiert. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
+**Meeting beenden** schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig und öffnet die Datei. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
 
 ```
 ---
@@ -37,7 +37,7 @@ duration: 00:00:20
 
 Hinweise:
 
-- Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Die App warnt nach 30 Sekunden Stille in der Statuszeile.
+- Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Kommt 30 Sekunden lang kein Ton (auch wenn gar keine Puffer ankommen), warnt die App in der Statuszeile, bis wieder etwas zu hören ist; dasselbe gilt für ein stummes Mikrofon.
 - Über Lautsprecher hört das Mikrofon auch die anderen Teilnehmer, dann tauchen Sätze doppelt auf. Mit Kopfhörern ist die Trennung sauber.
 - Keine Sprecher-Erkennung innerhalb einer Quelle. Alle Gegenstellen heißen `Andere`.
 - Sprache im Menü unter **Sprache** wählen. Die System-Locale ist der Standard.

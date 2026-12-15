@@ -44,3 +44,31 @@ import Testing
     #expect(throws: (any Error).self) { _ = try TranscriptWriter(url: first, started: t + 40) }
     #expect(try String(contentsOf: first, encoding: .utf8).contains("erstes Meeting"))
 }
+
+/// V31: a long turn of "Andere" finalizes only after "Ich" said two things later on. Without the hold the window
+/// (10 s by start time) would write Ich's lines first.
+@Test func lateFinalizingTurnStaysBeforeLaterLines() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var w = try TranscriptWriter(url: url, started: Date(timeIntervalSince1970: 0))
+    try w.hold("Andere", from: 2) // volatile result: Andere talks since 2 s
+    try w.add(.init(start: 14, speaker: "Ich", text: "Kurze Frage."))
+    try w.add(.init(start: 26, speaker: "Ich", text: "Noch da?"))
+    #expect(!(try String(contentsOf: url, encoding: .utf8)).contains("Kurze Frage")) // waits for Andere
+    try w.add(.init(start: 2, speaker: "Andere", text: "Langer Monolog."))
+    let text = try String(contentsOf: url, encoding: .utf8) // V9: written without finish
+    #expect(text.contains("[00:00:02] Andere: Langer Monolog.\n[00:00:14] Ich: Kurze Frage.\n"))
+    #expect(w.written.map(\.start) == [2, 14])
+}
+
+/// V9 beats order: a turn that never finalizes stops holding back the file after `maxHold`.
+@Test func staleHoldDoesNotBlockWriting() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var w = try TranscriptWriter(url: url, started: Date(timeIntervalSince1970: 0))
+    try w.hold("Andere", from: 1)
+    try w.add(.init(start: 50, speaker: "Ich", text: "eins"))
+    #expect(w.written.isEmpty)
+    try w.add(.init(start: 130, speaker: "Ich", text: "zwei"))
+    #expect(w.written.map(\.start) == [50])
+}

@@ -24,7 +24,8 @@ struct HotkeyEvent: Equatable, Sendable {
 /// Meeting recording into a Markdown file (`MeetingSession`).
 @MainActor protocol MeetingRecorder: AnyObject {
     var isRunning: Bool { get }
-    var onWarning: (String?) -> Void { get set }
+    /// A source turned silent or was heard again (V32; checked on the host clock, also without buffers).
+    var onSilence: (SilenceChange) -> Void { get set }
     func start(locale: Locale, inputDeviceUID: String?) async throws
     func stop(settings: Settings) async throws -> URL
 }
@@ -134,7 +135,7 @@ final class AppController {
         dictation.onAssetProgress = { [unowned self] p in
             if p < 1 { status.setBlocker(.model, "Sprachmodell lädt \(Int(p * 100))%") }
         }
-        meeting.onWarning = { [unowned self] msg in status.notice = msg } // nil clears
+        meeting.onSilence = { [unowned self] change in meetingSilence(change) }
         hotkey.onEvent = { [unowned self] event in handleHotkey(event) }
     }
 
@@ -347,6 +348,25 @@ final class AppController {
     }
 
     // MARK: meeting mode (T15/T16)
+
+    /// V32: nothing ever heard from a source → likely a missing permission or a muted input; say so in the status
+    /// line until the source is heard.
+    static func silenceNotice(_ source: MeetingSource) -> String {
+        switch source {
+        case .me: "Mikrofon stumm – Eingang prüfen"
+        case .others: "Systemaudio stumm – Freigabe in Systemeinstellungen prüfen"
+        }
+    }
+
+    private func meetingSilence(_ change: SilenceChange) {
+        guard status.phase == .meeting else { return }
+        let notice = Self.silenceNotice(change.source)
+        if change.silent, change.neverHeard {
+            status.notice = notice
+        } else if !change.silent, status.notice == notice {
+            status.notice = nil
+        }
+    }
 
     func toggleMeeting() {
         if meeting.isRunning {

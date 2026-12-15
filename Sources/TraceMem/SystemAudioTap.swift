@@ -11,7 +11,11 @@ final class SystemAudioTap {
     }
 
     /// AVAudioPCMBuffer is not Sendable; the buffer is exclusively owned by the receiver after yield.
-    struct Chunk: @unchecked Sendable { let buffer: AVAudioPCMBuffer }
+    /// `hostTime`: host clock of the first frame (V31); the tap delivers nothing while no audio plays.
+    struct Chunk: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+        let hostTime: UInt64
+    }
 
     let format: AVAudioFormat
     let buffers: AsyncStream<Chunk>
@@ -65,10 +69,12 @@ final class SystemAudioTap {
         let fmt = format
         let cont = cont
         var pid: AudioDeviceIOProcID?
-        try Self.check(AudioDeviceCreateIOProcIDWithBlock(&pid, aggID, nil) { _, inInput, _, _, _ in
+        try Self.check(AudioDeviceCreateIOProcIDWithBlock(&pid, aggID, nil) { _, inInput, inInputTime, _, _ in
             // inInput memory is only valid during the callback → copy into an owned buffer.
             guard let copy = Self.copy(inInput, format: fmt) else { return }
-            cont.yield(Chunk(buffer: copy))
+            let t = inInputTime.pointee
+            let host = t.mFlags.contains(.hostTimeValid) ? t.mHostTime : mach_absolute_time()
+            cont.yield(Chunk(buffer: copy, hostTime: host))
         }, "AudioDeviceCreateIOProcIDWithBlock")
         procID = pid
         try Self.check(AudioDeviceStart(aggID, pid), "AudioDeviceStart")

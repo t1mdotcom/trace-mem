@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 
 extension SpectrumFeed {
@@ -27,4 +28,22 @@ extension SpectrumFeed {
 /// breaks here: remove this protocol and the `spectrum.ingest` call in `Dictation`'s pump (or move to the new API).
 protocol PCMBufferCarrier {
     var buffer: AVAudioPCMBuffer { get }
+}
+
+extension AVAudioPCMBuffer {
+    /// Largest absolute sample of the first channel (interleaved: of all channels), float or 16-bit; 0 otherwise.
+    var firstChannelPeak: Float {
+        let count = Int(frameLength)
+        guard count > 0 else { return 0 }
+        let stride = format.isInterleaved ? Int(format.channelCount) : 1
+        if let data = floatChannelData {
+            return vDSP.maximumMagnitude(UnsafeBufferPointer(start: data[0], count: count * stride))
+        }
+        if let data = int16ChannelData {
+            var peak: Int16 = 0
+            for i in Swift.stride(from: 0, to: count * stride, by: stride) { peak = max(peak, data[0][i] == .min ? .max : abs(data[0][i])) }
+            return Float(peak) / 32768
+        }
+        return 0
+    }
 }
