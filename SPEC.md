@@ -15,7 +15,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - Langs: de + en. Locale auto | setting.
 - Out of scope: diarization, custom vocab UI, App Store, Windows/Linux. Notarization ? later (needs Developer ID; swap signing identity only).
 - Distribution: GitHub Releases + Homebrew cask. Repo public since 2026-09-11 → ⊥ secrets in tree/history. Release build local (signing identity + tap push). CI: GH Actions runner label `xcode-27` (macOS 27, Xcode 27.x, GA 2026-10-15) → build + unit tests only.
-- Deps: Apple frameworks only (AppKit, Speech, AVFoundation, CoreAudio, FoundationModels). ⊥ SPM deps unless §T says.
+- Deps: Apple frameworks only (AppKit, Speech, AVFoundation, CoreAudio, FoundationModels, Accelerate (vDSP FFT), QuartzCore, CoreImage (layer blur)). ⊥ SPM deps unless §T says.
 
 ## §I Interfaces
 
@@ -32,6 +32,8 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - vocab match: key = lowercase, diacritics folded, letters+digits only. Window = 1…4 words joined by whitespace|`-` only. Match: window key = term key | variant key (exact), or fuzzy Levenshtein vs term key ≤ 2 (term key ≥ 9 chars) | ≤ 1 (7–8) | 0 (< 7). Window key = term key + suffix (inflection) → ⊥ fuzzy. Key < 3 chars → ⊥ match (prompt hint only). Overlap → lowest distance, then longest window wins. Replacement = canonical term spelling.
 - settings: `~/Library/Application Support/trace-mem/settings.json` → `{provider: "apple"|"claude"|"codex"|"none" (default apple), summaryProvider?: provider, model?: string, hotkey: {keyCode: int, modifiers: int, isModifierKey: bool, mode: "hold"|"toggle"}, locale?: string, cleanupTimeoutMs: 3000, inputDeviceUID?: string, inputDeviceName?: string}`. Decode per field: missing → default (old files stay valid), invalid → default + status line. Unknown keys ignored.
 - indicator: floating `NSPanel`, non-activating, bottom-center, shows waveform level + partial transcript.
+- equalizer: `EqualizerView` (AppKit, reusable: HUD, meeting panel Ich/Andere) · style "Retro-LED": `bandCount` 36 narrow bars × 12 stacked segments, magenta → pink per segment, unlit segments faint, glow (layer shadow), peak segment per bar (hold 0.5 s, then falls 1.1/s), mirrored copy below baseline faded 0.45 → 0 + blur 1.2 · rest = 1 low segment per bar · `start(reduceMotion:source:)` → `CADisplayLink` 30–60 fps (Reduce Motion 4–10 fps, ⊥ smoothing) · `stop()` → bars fall, link ends at rest · `reset()` → rest, ⊥ link. Per frame only `instanceCount` + peak y change (`CAReplicatorLayer` per bar).
+- spectrum: `SpectrumAnalyzer` (pure, vDSP) mono samples → 36 log bands 80 Hz–8 kHz (clamped to Nyquist), FFT 1024 (≤ 24 kHz) | 2048, Hann, hop = FFT/2, peak power per band → dBFS + 3 dB/oct tilt → map −72…−18 dB → 0…1. `SpectrumFeed` (`@MainActor`) queues frames (≤ 6), hands 1 per hop at real-time rate via `levels(at:)`, ⊥ audio > 3 hops → zeros. `MeterBallistics`: attack 25 ms, release 220 ms, peak hold. Input: dictation pump reads `AnalyzerInput.buffer` (float | int16, first channel), input passed on unchanged.
 - menubar menu: status line (phase | "Blockiert – reason" | phase – notice) · Meeting aufnehmen/beenden ─ Hotkey ändern… (shows current binding) · Modus hold/toggle · Sprache ("System (<Sprache>)" | Deutsch | English) · Mikrofon submenu (Automatisch, physical devices, chosen-but-missing as "<name> (nicht verbunden)" checked, section "Virtuelle Geräte"; rebuilt on open) · Textkorrektur provider · Meeting-Zusammenfassung provider · Wörterbuch bearbeiten… ─ permissions w/ checkmark + fix link, Systemaudio-Freigabe as plain link ─ Meetings-Ordner öffnen · Log öffnen ─ version (disabled) · Beenden. UI text German, ⊥ "Cleanup".
 - meeting out (P2): `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md`, name taken → `<…>_2.md`, `_3`… → frontmatter `{start, end, duration}` + lines `[HH:MM:SS] Ich|Andere: text` + `## Zusammenfassung` ? if cleanup provider set.
 - system audio (P2): `CATapDescription` process tap (all processes, stereo mix) → `AVAudioEngine`-free `AudioUnit` HAL input → PCM buffer stream.
@@ -71,6 +73,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
 - V25: log (file + unified) ⊥ transcript | dictation text. CLI stderr → only lines starting like error (`error:`, `error `, `fatal`) & ⊥ verbatim in sent text, else exit code only (allow list, ⊥ echo filter). Segments → speaker, time, char count. Log file bounded (rotation).
 - V26: flow + state logic (dictation start/stop/cancel, meeting start/stop, `AppStatus` changes, hotkey matcher ↔ app state, capture window lifecycle, settings save errors) ! in `AppController`; controller ⊥ import AppKit/Speech/AVFoundation, reaches hardware/UI/files only via ports ∴ ∀ flow + regression (B4, B6, B7) has controller test w/ fakes. Controller tests ⊥ touch mic, tap, pasteboard, windows, user files.
+- V27: spectrum ⊥ alters audio to transcriber (read-only tap, V1). FFT only per incoming recording buffer; display link only between `EqualizerView.start` and end of fall-off after `stop` ∴ ⊥ recording → ⊥ FFT, ⊥ timer, ⊥ display link. Budget: HUD + FFT ≤ ~3 % CPU while recording (harness measurement in PR).
 
 ## §T Tasks
 
@@ -104,6 +107,7 @@ T24|x|Log: meeting segments w/o text, CLI error summary w/o echoed input, rotati
 T26|x|Menu polish: grouped order, meeting item on top, "System (<Sprache>)", mic "(nicht verbunden)" + "Virtuelle Geräte" section (`inputDeviceName?`), neutral Systemaudio link, Meetings-Ordner/Log öffnen, version, "Textkorrektur" wording; test mic entries|I.menubar,I.settings,V4,V15
 T27|x|Extract flow logic from `AppDelegate` → `AppController` + ports, `HotkeyTap` raw events only, `SystemEnvironment`; controller tests w/ fakes: start→text→paste, cleanup fallback, short press, cancel, error → ready (B4), meeting ⇄ dictation, toggle after rejected start (B6), capture close/capture/reopen (B7), settings save error|I.controller,V5,V11,V17,V18,V19,V20,V21,V22,V24,V26
 T28|x|CI workflow on GH `xcode-27` runner: checkout (pinned SHA), toolchain versions, `swift build`, `swift test`; push main + PRs|I.ci,§C
+T29|x|Equalizer: `SpectrumBands`/`SpectrumAnalyzer` (vDSP) + `SpectrumFeed` pacing + `MeterBallistics` + `EqualizerView` (replicator segments, peak hold, glow, blurred reflection, Reduce Motion); tests bands, sine peak, chunking, pacing, latency cap, ballistics, peak hold|I.equalizer,I.spectrum,V1,V27
 
 ## §B Bugs
 
