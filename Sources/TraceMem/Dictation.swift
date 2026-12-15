@@ -22,11 +22,10 @@ final class Dictation: DictationEngine {
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var pumpTask: Task<Void, Never>?
     private var resultsTask: Task<String, Error>?
+    /// Band levels for the HUD equalizer, fed from the same buffers the transcriber gets (V27).
+    private let spectrum: SpectrumFeed
 
-    /// Mic level in dB (≈ -160…0) or nil when not recording. Cheap to poll.
-    var level: Float? {
-        provider?.captureAudioDataOutput.connections.first?.audioChannels.first?.averagePowerLevel
-    }
+    init(spectrum: SpectrumFeed) { self.spectrum = spectrum }
 
     static func resolveLocale(_ preferred: String?) async -> Locale {
         let want = preferred.map(Locale.init(identifier:)) ?? Locale.current
@@ -62,10 +61,12 @@ final class Dictation: DictationEngine {
             // Own stream so stop() can end input deterministically (finalizeAndFinishThroughEndOfInput needs an end).
             let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
             inputContinuation = cont
-            pumpTask = Task {
+            spectrum.reset()
+            pumpTask = Task { [spectrum] in
                 do {
                     for try await input in provider.analyzerInputs {
                         if Task.isCancelled { break }
+                        spectrum.ingest((input as PCMBufferCarrier).buffer) // reads only, input goes on unchanged
                         cont.yield(input)
                     }
                 } catch { Diag.error("input pump: \(error)") }
@@ -126,3 +127,5 @@ final class Dictation: DictationEngine {
         state = .idle
     }
 }
+
+extension AnalyzerInput: PCMBufferCarrier {}

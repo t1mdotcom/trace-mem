@@ -11,7 +11,6 @@ private struct FakeError: LocalizedError {
 }
 
 @MainActor private final class FakeDictation: DictationEngine {
-    var level: Float? { nil }
     var onUpdate: (String) -> Void = { _ in }
     var onAssetProgress: (Double) -> Void = { _ in }
     var assetErrors: [Error] = []
@@ -77,11 +76,15 @@ private struct FakeError: LocalizedError {
 }
 
 @MainActor private final class FakeIndicator: RecordingIndicator {
-    private(set) var visible = false
+    /// nil = hidden. The real panel hides terminal states after a moment; the fake keeps them for inspection.
+    private(set) var state: IndicatorState?
+    private(set) var states: [IndicatorState] = []
     private(set) var texts: [String] = []
-    func show(status: String, level: @escaping @MainActor () -> Float?) { visible = true }
+    /// Shown while a flow still runs (not hidden, not a lingering terminal state).
+    var active: Bool { state.map { $0.linger == nil } ?? false }
+    func show(_ state: IndicatorState) { self.state = state; states.append(state) }
     func update(text: String) { texts.append(text) }
-    func hide() { visible = false }
+    func hide() { state = nil }
 }
 
 @MainActor private final class FakeTap: HotkeyEventSource {
@@ -129,6 +132,13 @@ private struct FakeError: LocalizedError {
     var vocabularyError: Error?
     var cleanupResult: ((String) -> (text: String, failure: Cleanup.Failure?))?
     var saveError: Error?
+    private(set) var played: [SoundCue] = []
+    private(set) var notified: [String] = []
+    /// What System Settings currently says; tests change it to simulate the user flipping it outside the app.
+    var systemPermission: NotificationPermission = .undetermined
+    /// What the user answers when the system prompt appears.
+    var permissionAnswer: NotificationPermission = .granted
+    private(set) var permissionRequests = 0
     private(set) var pasted: [String] = []
     private(set) var opened: [URL] = []
     private(set) var saved: [Settings] = []
@@ -152,7 +162,13 @@ private struct FakeError: LocalizedError {
         if let saveError { throw saveError }
         saved.append(settings)
     }
-
+    func play(_ cue: SoundCue) { played.append(cue) }
+    func currentNotificationPermission() async -> NotificationPermission { systemPermission }
+    func requestNotificationPermission() {
+        permissionRequests += 1
+        systemPermission = permissionAnswer
+    }
+    func notifyError(_ message: String) { notified.append(message) }
     func logError(_ message: String) { errors.append(message) }
 }
 
@@ -195,14 +211,16 @@ private struct FakeError: LocalizedError {
 
     h.tap.pressOption()
     #expect(h.controller.status.phase == .recording)
-    #expect(h.indicator.visible)
+    #expect(h.indicator.active)
     await h.controller.settle()
     h.tap.releaseOption()
     await h.controller.settle()
 
     #expect(h.env.pasted == ["hallo TraceMem"]) // V17
     #expect(h.controller.status.phase == .idle)
-    #expect(!h.indicator.visible)
+    #expect(!h.indicator.active)
+    #expect(h.indicator.states == [.listening, .transcribing, .pasted(note: nil)]) // V28
+    #expect(h.indicator.texts.last == "hallo TraceMem") // the pasted text stays readable while "Eingefügt" lingers
 }
 
 @MainActor @Test func cleanupFailurePastesCorrectedRawAndNamesReason() async { // V2
@@ -213,7 +231,7 @@ private struct FakeError: LocalizedError {
     await h.dictate()
 
     #expect(h.env.pasted == ["ähm hallo"])
-    #expect(h.indicator.texts.contains("Korrigiere…"))
+    #expect(h.indicator.states == [.listening, .transcribing, .cleanup, .pasted(note: "Korrektur übersprungen: Timeout")])
     #expect(h.controller.status.phase == .idle)
     #expect(h.controller.status.notice == "Korrektur übersprungen: Timeout")
 }
@@ -235,6 +253,22 @@ private struct FakeError: LocalizedError {
     #expect(h.controller.status.phase == .idle)
 }
 
+@MainActor @Test func shortPressWithFailedStartShowsOnlyTheFailure() async { // V28
+    let h = await Harness()
+    h.dictation.holdStart = true
+    h.dictation.startErrors = [FakeError("Mikrofon belegt")]
+
+    h.tap.pressOption()
+    await h.dictation.waitUntilStartEntered()
+    h.tap.releaseOption()
+    h.dictation.releaseStart()
+    await h.controller.settle()
+
+    #expect(h.indicator.states == [.listening, .transcribing, .failed("Aufnahme: Mikrofon belegt")])
+    #expect(h.dictation.stops == 0)
+    #expect(h.controller.status.phase == .idle)
+}
+
 @MainActor @Test func keyComboCancelsWithoutPaste() async { // V20
     let h = await Harness()
     h.dictation.stopResult = .success("versehentlich")
@@ -249,6 +283,8 @@ private struct FakeError: LocalizedError {
     #expect(h.dictation.stops == 0)
     #expect(h.env.pasted.isEmpty)
     #expect(h.controller.status.phase == .idle)
+    #expect(h.indicator.state == nil) // ⌥L typed an @: no lingering HUD
+    #expect(!h.indicator.states.contains(.transcribing))
 }
 
 @MainActor @Test func emptyTranscriptPastesNothing() async {
@@ -257,6 +293,7 @@ private struct FakeError: LocalizedError {
     #expect(h.dictation.stops == 1)
     #expect(h.env.pasted.isEmpty)
     #expect(h.controller.status.phase == .idle)
+    #expect(h.indicator.states == [.listening, .transcribing, .empty])
 }
 
 // MARK: F1 / B4 / V19: an error returns to ready
@@ -269,7 +306,8 @@ private struct FakeError: LocalizedError {
     await h.controller.settle()
     #expect(h.controller.status.phase == .idle)
     #expect(h.controller.status.title == "Bereit – Aufnahme: Mikrofon antwortet nicht")
-    #expect(!h.indicator.visible)
+    #expect(h.indicator.state == .failed("Aufnahme: Mikrofon antwortet nicht")) // V28: not only in the menu
+    #expect(h.env.notified.isEmpty && h.env.permissionRequests == 0) // V28: no prompt on top of a failure
     h.tap.releaseOption() // release after the failed start must not stop anything
     await h.controller.settle()
     #expect(h.dictation.stops == 0)
@@ -304,6 +342,7 @@ private struct FakeError: LocalizedError {
     #expect(h.controller.status.title == "Blockiert – Sprachmodell: offline")
 
     h.tap.pressOption()
+    #expect(h.indicator.state == .blocked("Sprachmodell: offline")) // V28: the press is answered on the HUD
     await h.controller.settle()
     #expect(h.dictation.starts == 0)
     #expect(h.dictation.assetInstalls == 3) // launch, locale change, retry
@@ -546,4 +585,143 @@ private struct FakeError: LocalizedError {
     h.controller.permissionsChanged(allGranted: true, accessibilityGranted: true)
     #expect(h.tap.starts == 1)
     #expect(h.controller.status.canStart)
+}
+
+// MARK: V28: feedback without the menu (HUD, sounds, notifications)
+
+@MainActor @Test func failedTranscriptionShowsReasonOnHUD() async {
+    let h = await Harness { $0.errorNotifications = true }
+    h.env.systemPermission = .granted
+    h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
+    await h.dictate()
+    #expect(h.indicator.states == [.listening, .transcribing, .failed("Transkription: Analyse abgebrochen")])
+    #expect(h.env.notified == ["Transkription: Analyse abgebrochen"])
+}
+
+@MainActor @Test func unreadableVocabularyIsNamedOnPastedHUD() async { // V18
+    let h = await Harness()
+    h.env.vocabularyError = FakeError("kaputt")
+    h.dictation.stopResult = .success("text")
+    await h.dictate()
+    #expect(h.indicator.state == .pasted(note: "Wörterbuch: kaputt"))
+    #expect(h.env.notified.isEmpty) // pasted anyway: no failure notification
+}
+
+@MainActor @Test func notificationsCanBeTurnedOff() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.env.systemPermission = .granted
+    h.dictation.startErrors = [FakeError("weg")]
+    h.tap.pressOption()
+    await h.controller.settle()
+    #expect(h.indicator.state == .failed("Aufnahme: weg"))
+    #expect(h.env.notified.isEmpty)
+}
+
+/// V30: with the option on but permission never asked (e.g. set in settings.json), nothing prompts: not at launch,
+/// not with a failure, not after a paste or a meeting. The HUD alone shows the error.
+@MainActor @Test func notificationPermissionIsNeverAskedOutsideTheMenuSwitch() async {
+    let h = await Harness { $0.errorNotifications = true }
+    #expect(h.env.permissionRequests == 0) // not at launch
+
+    h.dictation.startErrors = [FakeError("weg")]
+    h.tap.pressOption()
+    await h.controller.settle()
+    h.tap.releaseOption()
+    await h.controller.settle()
+    #expect(h.indicator.state == .failed("Aufnahme: weg"))
+
+    h.dictation.stopResult = .success("hallo")
+    await h.dictate()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+
+    #expect(h.env.permissionRequests == 0)
+    #expect(h.env.notified.isEmpty)
+}
+
+@MainActor @Test func switchingNotificationsOnAsksOnceThenNotifies() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.controller.settings.errorNotifications = true // menu toggle
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1)
+
+    h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: Analyse abgebrochen"])
+
+    h.controller.settings.errorNotifications = false
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1) // answered: never asked again
+}
+
+@MainActor @Test func deniedNotificationsLeaveErrorsOnHUD() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.env.permissionAnswer = .denied
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+
+    h.dictation.stopResult = .failure(FakeError("kaputt"))
+    await h.dictate()
+    #expect(h.indicator.state == .failed("Transkription: kaputt"))
+    #expect(h.env.notified.isEmpty)
+}
+
+/// Review #5: "Nicht erlauben" at the prompt, later allowed in System Settings while the app runs → notifications
+/// work without a restart, and switching the option off and on again reads the new state instead of prompting.
+/// Revoking it in System Settings stops them again. The controller must read the permission each time, not cache it.
+@MainActor @Test func permissionChangedInSystemSettingsCountsWithoutRestart() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.env.permissionAnswer = .denied
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1)
+
+    h.env.systemPermission = .granted // user allows it in System Settings
+    h.dictation.stopResult = .failure(FakeError("eins"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: eins"])
+
+    h.controller.settings.errorNotifications = false
+    h.controller.settings.errorNotifications = true
+    await h.controller.settle()
+    #expect(h.env.permissionRequests == 1) // granted now: no second prompt
+
+    h.env.systemPermission = .denied // revoked in System Settings
+    h.dictation.stopResult = .failure(FakeError("zwei"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: eins"])
+    #expect(h.indicator.state == .failed("Transkription: zwei"))
+}
+
+@MainActor @Test func soundsAreOffByDefaultAndMarkStartAndStopWhenOn() async {
+    let byDefault = await Harness()
+    await byDefault.dictate()
+    #expect(byDefault.env.played.isEmpty)
+
+    let on = await Harness { $0.feedbackSounds = true }
+    await on.dictate()
+    #expect(on.env.played == [.start, .stop])
+}
+
+@MainActor @Test func nextPressDuringLingerStartsAFreshRecording() async {
+    let h = await Harness()
+    h.dictation.stopResult = .success("eins")
+    await h.dictate()
+    #expect(h.indicator.state == .pasted(note: nil))
+    h.tap.pressOption()
+    #expect(h.indicator.state == .listening)
+    #expect(h.controller.status.phase == .recording)
+    await h.controller.settle() // the started recording finishes before the controller goes away
+}
+
+@MainActor @Test func hotkeyDuringMeetingLeavesHUDAlone() async { // V11
+    let h = await Harness()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.tap.pressOption()
+    await h.controller.settle()
+    #expect(h.indicator.states.isEmpty)
 }

@@ -23,7 +23,8 @@ Kein `.xcodeproj` anlegen. `Package.swift` ist Xcode-fähig.
 - Ablauf- und Zustandslogik (Diktat, Meeting, Status, Hotkey-Matcher, Hotkey-Fenster) gehört in `AppController`, nicht in `AppDelegate` (V26). Der Controller importiert kein AppKit/Speech/AVFoundation und spricht Hardware, UI und Dateien nur über die Ports (`DictationEngine`, `MeetingRecorder`, `RecordingIndicator`, `HotkeyEventSource`, `HotkeyCaptureUI`, `AppEnvironment`). Neue Abläufe bekommen einen Test mit Fakes in `AppControllerTests`.
 - Keine neuen SPM-Dependencies ohne Eintrag in `SPEC.md §C`.
 - Audio verlässt nie das Gerät (V1). Nur Text darf an `claude`/`codex` CLI gehen.
-- Bei Fehlern: `status.fail(grund)` bzw. `status.notice` setzen, damit der Grund in der Menü-Statuszeile steht (V4). Blockiert wird nur bei fehlender Berechtigung oder fehlendem Sprachmodell (`status.setBlocker`, V19); ein einzelner Fehler sperrt den Hotkey nie. Kein stilles Fehlschlagen.
+- Bei Fehlern im Controller `fail(grund)` aufrufen (setzt `status.fail`, zeigt den Grund im HUD und optional als Mitteilung, V28), sonst `status.notice`, damit der Grund in der Menü-Statuszeile steht (V4). Blockiert wird nur bei fehlender Berechtigung oder fehlendem Sprachmodell (`status.setBlocker`, V19); ein einzelner Fehler sperrt den Hotkey nie. Kein stilles Fehlschlagen.
+- HUD-Zustände laufen nur über `RecordingIndicator.show(IndicatorState)` aus dem Controller; Equalizer und Display-Link nur während einer Aufnahme (V27), bei „Bewegung reduzieren“ keine Animationen (V29).
 - Deutsch für Nutzertexte in der UI, Englisch für Code, Kommentare und Commit-Subjects. Commit-Body deutsch.
 
 ## Signatur und TCC

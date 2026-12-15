@@ -8,7 +8,7 @@ Zweiter Modus: Meeting-Transkription. Mikrofon und System-Audio werden parallel 
 
 1. Globaler Hotkey (frei wählbar, Modifier oder Tastenkombination, Halten- oder Umschalt-Modus) startet die Aufnahme.
 2. Das Mikrofon geht direkt in Apples `SpeechAnalyzer` / `SpeechTranscriber`. Das Modell läuft lokal, Audio verlässt den Rechner nicht.
-3. Ein kleines Panel unten in der Bildschirmmitte zeigt Pegel und Zwischentext.
+3. Ein kleines Panel unten in der Bildschirmmitte zeigt einen LED-Equalizer (Frequenzbalken aus dem Mikrofonsignal), die Laufzeit und den Zwischentext in zwei Zeilen. Danach zeigt es kurz „Transkribiere“, „Korrigiere“ und „Eingefügt“ oder den Fehlergrund, damit man ohne Menü sieht, was passiert. Bei „Bewegung reduzieren“ entfallen Animationen.
 4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt.
 5. Optionale Textkorrektur (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
 6. Eigenes Wörterbuch für Projektbegriffe (z. B. "Clintview"), siehe [Wörterbuch](#wörterbuch).
@@ -112,6 +112,7 @@ Alles läuft über das Menubar-Icon (Wellenform):
 - **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
 - **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
 - **Wörterbuch bearbeiten…**: öffnet `vocabulary.txt` im Standard-Editor, legt die Datei beim ersten Mal mit Anleitung an.
+- **Töne bei Start und Stopp**, **Mitteilung bei Fehlern**: kurzer Systemton beim Start und Ende einer Aufnahme bzw. eine macOS-Mitteilung, wenn etwas schiefgeht. Beides ist anfangs aus und lässt sich hier einschalten. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option hier einschaltet, nie beim Start und nie mitten in einem Fehler. Ohne Erlaubnis steht ein Fehler nur im Panel.
 - **Berechtigungen**: Häkchen wenn erteilt, sonst Klick zum Anfordern. Die Systemaudio-Freigabe lässt sich nicht abfragen und ist nur ein Link in die Systemeinstellungen.
 - **Meetings-Ordner öffnen**, **Log öffnen**, Versionsnummer, **Beenden**.
 
@@ -130,7 +131,9 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
   "locale": null,
   "cleanupTimeoutMs": 3000,
   "inputDeviceUID": null,
-  "inputDeviceName": null
+  "inputDeviceName": null,
+  "feedbackSounds": false,
+  "errorNotifications": false
 }
 ```
 
@@ -140,6 +143,7 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
 - `locale`: z. B. `de-DE` oder `en-US`. `null` nimmt die Systemsprache.
 - `hotkey.keyCode`: macOS Virtual Keycode, `modifiers`: CGEventFlags-Maske.
 - `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
+- `feedbackSounds`, `errorNotifications`: Töne bei Start/Stopp und Mitteilung bei Fehlern, Standard `false`.
 
 Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 
@@ -167,7 +171,7 @@ Sources/TraceMem/
   main.swift              NSApplication ohne Dock-Icon (LSUIElement)
   AppDelegate.swift       Menubar-Menü aufbauen, Status rendern, Menüaktionen an den AppController
   AppController.swift     Ablauf und Zustand ohne UI: Diktat, Meeting, Status, Hotkey-Matcher, Hotkey-Fenster; Ports als Protokolle
-  SystemEnvironment.swift echte Seiteneffekte für den Controller: Wörterbuch, Cleanup, Einfügen, Settings speichern, Log
+  SystemEnvironment.swift echte Seiteneffekte für den Controller: Wörterbuch, Cleanup, Einfügen, Settings speichern, Töne, Mitteilungen, Log
   Permissions.swift       Mikrofon + Bedienungshilfen prüfen/anfordern, Settings-Links
   Settings.swift          Codable-Settings, JSON-Persistenz
   HotkeyMatcher.swift     reine Zustandsmaschine: Event → start/stop/none, testbar
@@ -175,7 +179,11 @@ Sources/TraceMem/
   HotkeyCapture.swift     Zustandsmaschine für "Taste drücken", Anzeigenamen
   HotkeyCapturePanel.swift Fenster für die Hotkey-Aufnahme (lokaler NSEvent-Monitor)
   Dictation.swift         Mikrofon → SpeechAnalyzer → Text, Asset-Download
-  IndicatorPanel.swift    Floating-HUD mit Pegel und Zwischentext
+  IndicatorPanel.swift    Aufnahme-HUD: Gerätefront mit Zustand, Laufzeit, Equalizer und zweizeiligem Zwischentext
+  IndicatorState.swift    HUD-Zustände (Aufnahme … Eingefügt/Fehler) und Textausschnitt, testbar
+  EqualizerView.swift     Retro-LED-Equalizer (Core Animation), wiederverwendbar
+  Spectrum.swift          FFT (vDSP) → Frequenzbänder, Taktung, Pegel-Ballistik, testbar
+  SpectrumFeed+PCM.swift  liest Samples aus AVAudioPCMBuffer für das Spektrum
   Injector.swift          Pasteboard-Snapshot, ⌘V, Restore
   MicSelection.swift      Mikrofonwahl: Nutzer → eingebaut → Standard
   Cleanup.swift           Text-Cleanup und Meeting-Zusammenfassung: Apple FoundationModels / claude / codex

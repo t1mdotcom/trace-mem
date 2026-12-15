@@ -33,6 +33,9 @@ struct AppStatus: Equatable, Sendable {
     /// nil clears the blocker.
     mutating func setBlocker(_ blocker: Blocker, _ reason: String?) { blockers[blocker] = reason }
 
+    /// Highest-priority blocker reason, if any.
+    var blockerReason: String? { Blocker.allCases.lazy.compactMap { blockers[$0] }.first }
+
     /// A started action failed: show why and return to idle, so the next press works again.
     mutating func fail(_ reason: String) {
         notice = reason
@@ -40,9 +43,7 @@ struct AppStatus: Equatable, Sendable {
     }
 
     var title: String {
-        if phase == .idle, let reason = Blocker.allCases.lazy.compactMap({ blockers[$0] }).first {
-            return "Blockiert – \(reason)"
-        }
+        if phase == .idle, let reason = blockerReason { return "Blockiert – \(reason)" }
         return notice.map { "\(phase.rawValue) – \($0)" } ?? phase.rawValue
     }
 
