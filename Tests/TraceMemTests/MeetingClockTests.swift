@@ -88,3 +88,19 @@ private func clockWithTapGap() -> MeetingClock {
     #expect(m.check(at: 71).isEmpty)
     #expect(m.check(at: 72) == [SilenceChange(source: .others, silent: true, neverHeard: false)])
 }
+
+/// Review #6: a main-actor stall delays one mic buffer, the rest arrive as a burst. The mic audio has no gap, so the
+/// late arrival is latency: later lines must keep their real time. A stamp earlier than predicted re-anchors.
+@Test func micStallDoesNotShiftLaterLines() throws {
+    var clock = MeetingClock(origin: origin)
+    var arrival: [Double] = (0..<60).map { 0.1 * Double($0 + 1) }
+    for i in 20..<30 { arrival[i] = 3.0 + 0.001 * Double(i - 20) } // stalled 1 s, then a burst
+    for t in arrival { clock.captured(.me, duration: 0.1, at: .end(host(t))) }
+    #expect(abs(try #require(clock.meetingTime(.me, audio: 2.5)) - 2.5) < 0.001)
+    #expect(abs(try #require(clock.meetingTime(.me, audio: 5.0)) - 5.0) < 0.001)
+
+    var late = MeetingClock(origin: origin) // first buffer 0.5 s late: anchored too late, then corrected downwards
+    late.captured(.me, duration: 0.1, at: .end(host(0.6)))
+    for i in 1..<30 { late.captured(.me, duration: 0.1, at: .end(host(0.1 * Double(i + 1)))) }
+    #expect(abs(try #require(late.meetingTime(.me, audio: 2.0)) - 2.0) < 0.001)
+}

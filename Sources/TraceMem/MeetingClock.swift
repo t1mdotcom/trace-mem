@@ -40,12 +40,15 @@ struct StreamTimeline: Sendable {
     private(set) var spans: [Span] = []
 
     /// Audio `[audio, audio + duration)` of this stream was captured at meeting time `meeting`.
-    mutating func record(audio: Double, meeting: Double, duration: Double) {
-        if let last = spans.last,
-           abs(audio - (last.audio + last.duration)) < 0.005,
-           abs(meeting - (last.meeting + last.duration)) <= drift {
-            spans[spans.count - 1].duration = audio + duration - last.audio
-            return
+    /// `lateIsLatency`: the stamp is an arrival time (mic), so for contiguous audio a later-than-predicted stamp is
+    /// delivery delay (e.g. a main-actor stall), never a pause: only an earlier stamp re-anchors the span.
+    mutating func record(audio: Double, meeting: Double, duration: Double, lateIsLatency: Bool = false) {
+        if let last = spans.last, abs(audio - (last.audio + last.duration)) < 0.005 {
+            let offset = meeting - (last.meeting + last.duration)
+            if offset >= -drift, lateIsLatency || offset <= drift {
+                spans[spans.count - 1].duration = audio + duration - last.audio
+                return
+            }
         }
         spans.append(Span(audio: audio, meeting: meeting, duration: duration))
     }
@@ -86,11 +89,13 @@ struct MeetingClock: Sendable {
     @discardableResult
     mutating func captured(_ source: MeetingSource, audio: Double? = nil, duration: Double, at stamp: Stamp) -> Double {
         let a = audio ?? nextAudio[source] ?? 0
-        let meeting: Double = switch stamp {
-        case .start(let host): seconds(at: host)
-        case .end(let host): seconds(at: host) - duration
+        var latency = false
+        let meeting: Double
+        switch stamp {
+        case .start(let host): meeting = seconds(at: host)
+        case .end(let host): meeting = seconds(at: host) - duration; latency = true
         }
-        timelines[source, default: StreamTimeline()].record(audio: a, meeting: meeting, duration: duration)
+        timelines[source, default: StreamTimeline()].record(audio: a, meeting: meeting, duration: duration, lateIsLatency: latency)
         nextAudio[source] = a + duration
         return a
     }
