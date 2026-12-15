@@ -29,6 +29,15 @@ import Testing
     #expect(Settings().provider == .apple)
 }
 
+/// `--ignore-user-config` drops the model from config.toml → a model set in settings must reach codex as `--model`.
+@Test func codexGetsSettingsModelDespiteIgnoredUserConfig() {
+    let withModel = Cleanup.codexArguments(instructions: "p", model: "gpt-x")
+    #expect(withModel.contains("--ignore-user-config"))
+    #expect(withModel.firstIndex(of: "--model").map { withModel[$0 + 1] } == "gpt-x")
+    #expect(withModel.last?.hasPrefix("p\n") == true) // prompt last, text on stdin
+    #expect(!Cleanup.codexArguments(instructions: "p", model: nil).contains("--model"))
+}
+
 /// B8: runs the real `codex` CLI (network, subscription) → opt-in: `TRACE_MEM_CLI_TESTS=1 swift test`.
 /// Catches CLI flag drift that makes cleanup silently fall back to raw text.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACE_MEM_CLI_TESTS"] == "1"))
