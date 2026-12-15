@@ -26,14 +26,18 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 
 ```
 ---
-start: 2026-09-04T09:38:42Z
-end: 2026-09-04T09:39:02Z
-duration: 00:00:20
+start: 2026-09-04T11:38:42+02:00
+end: 2026-09-04T11:39:12+02:00
+duration: 00:00:30
 ---
 
 [00:00:00] Ich: Kurze Frage zum Release.
+[00:00:03] Ich: Steht der Termin noch?
+
 [00:00:06] Andere: Wir verschieben es auf nächste Woche.
 ```
+
+Start und Ende stehen in Ortszeit mit Zeitzonen-Offset, passend zum Dateinamen. Jeder Sprecherwechsel beginnt einen neuen Absatz. Ältere Dateien (Zeit in UTC mit `Z`, ohne Leerzeilen) bleiben unverändert und haben dasselbe Zeilenformat.
 
 Hinweise:
 

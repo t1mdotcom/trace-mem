@@ -116,7 +116,7 @@ final class MeetingSession: MeetingRecorder {
 
         var w = writer!
         try w.finish(summary: nil)
-        let transcript = w.written.map(TranscriptWriter.line).joined(separator: "\n")
+        let transcript = TranscriptWriter.body(w.written)
         let s = await Cleanup.summarize(transcript, settings: settings)
         if let f = s.failure { Diag.error("summary skipped: \(f.description)") }
         try w.finish(summary: s.text ?? s.failure.map { "_Zusammenfassung übersprungen: \($0.description)_" }, ended: Date())

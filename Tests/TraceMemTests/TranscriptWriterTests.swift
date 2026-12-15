@@ -10,7 +10,7 @@ import Testing
     try w.add(.init(start: 1, speaker: "Ich", text: "erster"))
     try w.add(.init(start: 20, speaker: "Ich", text: "spät")) // pushes 1 and 3 out of the window
     let mid = try String(contentsOf: url, encoding: .utf8)
-    #expect(mid.contains("[00:00:01] Ich: erster\n[00:00:03] Andere: zweiter\n")) // V9 incremental, V10 ordered
+    #expect(mid.contains("[00:00:01] Ich: erster\n\n[00:00:03] Andere: zweiter\n")) // V9 incremental, V10 ordered
     #expect(!mid.contains("spät"))
 
     try w.finish(summary: "Kurz.", ended: Date(timeIntervalSince1970: 65))
@@ -57,7 +57,7 @@ import Testing
     #expect(!(try String(contentsOf: url, encoding: .utf8)).contains("Kurze Frage")) // waits for Andere
     try w.add(.init(start: 2, speaker: "Andere", text: "Langer Monolog."))
     let text = try String(contentsOf: url, encoding: .utf8) // V9: written without finish
-    #expect(text.contains("[00:00:02] Andere: Langer Monolog.\n[00:00:14] Ich: Kurze Frage.\n"))
+    #expect(text.contains("[00:00:02] Andere: Langer Monolog.\n\n[00:00:14] Ich: Kurze Frage.\n"))
     #expect(w.written.map(\.start) == [2, 14])
 }
 
@@ -71,4 +71,39 @@ import Testing
     #expect(w.written.isEmpty)
     try w.add(.init(start: 130, speaker: "Ich", text: "zwei"))
     #expect(w.written.map(\.start) == [50])
+}
+
+// MARK: F13 / V33: local time in the frontmatter, paragraphs per speaker turn
+
+@Test func frontmatterUsesLocalTimeWithOffsetLikeTheFileName() throws {
+    let berlin = try #require(TimeZone(identifier: "Europe/Berlin"))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let winter = Date(timeIntervalSince1970: 1_800_000_000) // 2027-01-15T08:00:00Z
+    let url = TranscriptWriter.defaultURL(for: winter, in: dir, timeZone: berlin)
+    #expect(url.lastPathComponent == "2027-01-15_09-00.md")
+    var w = try TranscriptWriter(url: url, started: winter, timeZone: berlin)
+    #expect(try String(contentsOf: url, encoding: .utf8).hasPrefix("---\nstart: 2027-01-15T09:00:00+01:00\n---\n"))
+    try w.finish(summary: nil, ended: winter + 3725)
+    #expect(try String(contentsOf: url, encoding: .utf8)
+        == "---\nstart: 2027-01-15T09:00:00+01:00\nend: 2027-01-15T10:02:05+01:00\nduration: 01:02:05\n---\n\n")
+
+    let summer = Date(timeIntervalSince1970: 1_815_552_000) // 2027-07-14T08:00:00Z
+    let s = try TranscriptWriter(url: TranscriptWriter.defaultURL(for: summer, in: dir, timeZone: berlin), started: summer, timeZone: berlin)
+    #expect(s.url.lastPathComponent == "2027-07-14_10-00.md")
+    #expect(try String(contentsOf: s.url, encoding: .utf8).contains("start: 2027-07-14T10:00:00+02:00"))
+}
+
+@Test func turnsBecomeParagraphsAlsoWhenWrittenIncrementally() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var w = try TranscriptWriter(url: url, started: Date(timeIntervalSince1970: 0))
+    w.reorderWindow = 1
+    for (t, who, text) in [(1.0, "Ich", "Hallo."), (3, "Ich", "Kurze Frage."), (5, "Andere", "Ja?"), (9, "Ich", "Danke."), (20, "Ich", "Tschüss.")] {
+        try w.add(.init(start: t, speaker: who, text: text)) // each add flushes the previous lines one by one
+    }
+    let expected = "[00:00:01] Ich: Hallo.\n[00:00:03] Ich: Kurze Frage.\n\n[00:00:05] Andere: Ja?\n\n[00:00:09] Ich: Danke.\n"
+    #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("---\n\n" + expected))
+    try w.finish(summary: nil, ended: Date(timeIntervalSince1970: 30))
+    #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("---\n\n" + expected + "[00:00:20] Ich: Tschüss.\n"))
 }
