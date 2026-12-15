@@ -10,7 +10,7 @@ Zweiter Modus: Meeting-Transkription. Mikrofon und System-Audio werden parallel 
 2. Das Mikrofon geht direkt in Apples `SpeechAnalyzer` / `SpeechTranscriber`. Das Modell läuft lokal, Audio verlässt den Rechner nicht.
 3. Ein kleines Panel unten in der Bildschirmmitte zeigt Pegel und Zwischentext.
 4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt.
-5. Optionaler Text-Cleanup (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
+5. Optionale Textkorrektur (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
 6. Eigenes Wörterbuch für Projektbegriffe (z. B. "Clintview"), siehe [Wörterbuch](#wörterbuch).
 
 ## Meetings transkribieren
@@ -22,7 +22,7 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 | Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
-**Meeting beenden** schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig und öffnet die Datei. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Segmente werden nach Startzeit sortiert. Ist ein Cleanup-Provider gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
+**Meeting beenden** schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig und öffnet die Datei. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Segmente werden nach Startzeit sortiert. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
 
 ```
 ---
@@ -101,19 +101,19 @@ Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. De
 
 Alles läuft über das Menubar-Icon (Wellenform):
 
-- **Statuszeile**: Bereit, Aufnahme, Transkribiere, Blockiert. Bei Fehlern steht der Grund dahinter.
-- **Berechtigungen**: Häkchen wenn erteilt, sonst Klick zum Anfordern.
-- **Hotkey ändern…**: öffnet ein Fenster "Taste drücken". Einzelner Modifier (z. B. rechte ⌥), Kombination (z. B. ⌥ Leertaste) oder eine Taste (z. B. F5). Esc bricht ab, ⌘Q und ⌘W sind gesperrt.
-- **Modus**: Halten zum Sprechen oder Drücken für Start/Stopp.
-- **Text-Cleanup**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
-- **Meeting-Zusammenfassung**: eigener Provider oder "Wie Text-Cleanup".
-- **Wörterbuch bearbeiten…**: öffnet `vocabulary.txt` im Standard-Editor, legt die Datei beim ersten Mal mit Anleitung an.
+- **Statuszeile**: Bereit, Aufnahme, Transkribiere, Korrigiere, Meeting läuft. Ist etwas schiefgegangen, steht der Grund dahinter und das Icon zeigt ein Warnzeichen; der nächste Hotkey-Druck funktioniert trotzdem. „Blockiert“ erscheint nur, solange eine Berechtigung oder das Sprachmodell fehlt.
 - **Meeting aufnehmen / beenden**: siehe oben.
-- **Sprache**: System, Deutsch oder English.
-- **Mikrofon**: Automatisch (eingebautes Mikrofon bevorzugt) oder ein festes Gerät. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten und die Wiedergabe leidet.
-- **Beenden**.
+- **Hotkey ändern…**: öffnet ein Fenster mit der aktuellen Belegung als Tastenkappen. Einzelner Modifier (z. B. rechte ⌥), Kombination (z. B. ⌥ Leertaste) oder eine Taste (z. B. F5). Esc, „Abbrechen“ oder der Schließen-Knopf lassen die Belegung unverändert, ⌘Q und ⌘W sind gesperrt.
+- **Modus**: Halten zum Sprechen oder Drücken für Start/Stopp.
+- **Sprache**: System (zeigt, welche Sprache das ist), Deutsch oder English.
+- **Mikrofon**: Automatisch (eingebautes Mikrofon bevorzugt) oder ein festes Gerät. Ist das gewählte Gerät abgesteckt, steht es als „(nicht verbunden)“ in der Liste und aufgenommen wird mit dem automatisch gewählten Mikrofon. Virtuelle Geräte (Teams, Zoom, Aggregate) stehen in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten und die Wiedergabe leidet.
+- **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
+- **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
+- **Wörterbuch bearbeiten…**: öffnet `vocabulary.txt` im Standard-Editor, legt die Datei beim ersten Mal mit Anleitung an.
+- **Berechtigungen**: Häkchen wenn erteilt, sonst Klick zum Anfordern. Die Systemaudio-Freigabe lässt sich nicht abfragen und ist nur ein Link in die Systemeinstellungen.
+- **Meetings-Ordner öffnen**, **Log öffnen**, Versionsnummer, **Beenden**.
 
-Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten.
+Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem Modifier-Hotkey eine weitere Taste gedrückt (z. B. ⌥L für „@“), bricht die Aufnahme ohne Einfügen ab und die Taste kommt normal an.
 
 ## Einstellungen
 
@@ -127,7 +127,8 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten.
   "hotkey": { "keyCode": 61, "modifiers": 0, "isModifierKey": true, "mode": "hold" },
   "locale": null,
   "cleanupTimeoutMs": 3000,
-  "inputDeviceUID": null
+  "inputDeviceUID": null,
+  "inputDeviceName": null
 }
 ```
 
@@ -136,7 +137,9 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten.
 - `cleanupTimeoutMs`: gilt für Apple. CLI-Provider brauchen Prozessstart plus Netz und bekommen mindestens 15 s.
 - `locale`: z. B. `de-DE` oder `en-US`. `null` nimmt die Systemsprache.
 - `hotkey.keyCode`: macOS Virtual Keycode, `modifiers`: CGEventFlags-Maske.
-- `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard.
+- `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
+
+Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 
 ## Wörterbuch
 
@@ -194,7 +197,7 @@ Die Logik, die sich ohne Hardware testen lässt (Hotkey-Matching, Capture, Setti
 
 `SPEC.md` ist die Quelle für Anforderungen. Sie ist in einer verdichteten Notation geschrieben (§G Ziel, §C Constraints, §I Interfaces, §V Invarianten, §T Tasks mit Status, §B Bugs). Jede Aufgabe wird gegen die zitierten Invarianten gebaut und einzeln committed. Bugs bekommen einen Eintrag in §B und, wenn sinnvoll, eine neue Invariante in §V.
 
-Logs: `~/Library/Logs/trace-mem.log` (Klartext, für Fehlerberichte) und Unified Logging unter dem Subsystem `dev.theinemann.trace-mem`.
+Logs: `~/Library/Logs/trace-mem.log` (Klartext, für Fehlerberichte) und Unified Logging unter dem Subsystem `dev.theinemann.trace-mem`. Das Log enthält keine Transkript- oder Diktattexte, nur Zustände, Zeiten und Längen. Ab 1 MB wird es nach `trace-mem.log.1` verschoben.
 
 ## Release
 
