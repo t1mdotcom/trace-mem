@@ -244,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func changeHotkey() {
         hotkey.stop() // don't trigger recordings while capturing
-        capturePanel.show { [unowned self] binding in
+        capturePanel.show(current: settings.hotkey) { [unowned self] binding in // V22: called on every way out
             if var b = binding {
                 b.mode = settings.hotkey.mode
                 settings.hotkey = b
