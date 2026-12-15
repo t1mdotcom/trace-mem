@@ -30,11 +30,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         let loaded = Settings.load() // V24: reading never writes
         settingsWarning = loaded.warning
-        let meeting = MeetingSession()
+        let meeting = MeetingSession(bandCount: MeetingPanel.bandCount)
         self.meeting = meeting
         let spectrum = SpectrumFeed(bandCount: IndicatorPanel.bandCount)
+        // band levels bypass the controller (V27, V34): straight from the recorders to the panels
+        let meetingPanel = MeetingPanel(levels: { [meeting] source, now in meeting.levels(source, at: now) })
         controller = AppController(settings: loaded.settings, dictation: Dictation(spectrum: spectrum), meeting: meeting,
-                                   indicator: IndicatorPanel(spectrum: spectrum), hotkey: HotkeyTap(), capture: HotkeyCapturePanel(),
+                                   indicator: IndicatorPanel(spectrum: spectrum), meetingPanel: meetingPanel,
+                                   hotkey: HotkeyTap(), capture: HotkeyCapturePanel(),
                                    env: SystemEnvironment(settingsUnreadable: loaded.unreadable))
         super.init()
     }

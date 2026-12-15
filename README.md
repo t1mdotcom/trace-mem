@@ -22,22 +22,33 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 | Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
-**Meeting beenden** schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig und öffnet die Datei. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Segmente werden nach Startzeit sortiert. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
+**Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
 
 ```
 ---
-start: 2026-09-04T09:38:42Z
-end: 2026-09-04T09:39:02Z
-duration: 00:00:20
+start: 2026-09-04T11:38:42+02:00
+end: 2026-09-04T11:39:12+02:00
+duration: 00:00:30
 ---
 
 [00:00:00] Ich: Kurze Frage zum Release.
+[00:00:03] Ich: Steht der Termin noch?
+
 [00:00:06] Andere: Wir verschieben es auf nächste Woche.
 ```
 
+Start und Ende stehen in Ortszeit mit Zeitzonen-Offset, passend zum Dateinamen. Jeder Sprecherwechsel beginnt einen neuen Absatz. Ältere Dateien (Zeit in UTC mit `Z`, ohne Leerzeilen) bleiben unverändert und haben dasselbe Zeilenformat.
+
+Während des Meetings schwebt oben rechts ein kleines Panel im Stil des Aufnahme-HUD:
+
+- Laufzeit, je ein LED-Equalizer für **Ich** (Mikrofon) und **Andere** (System-Audio) mit der Zahl der bisher geschriebenen Zeilen, Knopf **Stopp**.
+- Hört eine Quelle 30 Sekunden lang nichts, wird ihr Streifen gedimmt und darunter steht ein Hinweis, z. B. „Andere: noch kein Ton – Systemaudio-Freigabe prüfen“.
+- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s), am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung, **Datei öffnen** und Schließen.
+- Das Panel lässt sich mit der Maus verschieben (die Position bleibt gespeichert) und mit **−** auf die Kopfzeile minimieren. Bei „Bewegung reduzieren“ gibt es keine Überblendungen und nur einfache Pegel.
+
 Hinweise:
 
-- Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Die App warnt nach 30 Sekunden Stille in der Statuszeile.
+- Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Kommt 30 Sekunden lang kein Ton (auch wenn gar keine Puffer ankommen), warnt die App in der Statuszeile, bis wieder etwas zu hören ist; dasselbe gilt für ein stummes Mikrofon.
 - Über Lautsprecher hört das Mikrofon auch die anderen Teilnehmer, dann tauchen Sätze doppelt auf. Mit Kopfhörern ist die Trennung sauber.
 - Keine Sprecher-Erkennung innerhalb einer Quelle. Alle Gegenstellen heißen `Andere`.
 - Sprache im Menü unter **Sprache** wählen. Die System-Locale ist der Standard.
@@ -190,7 +201,11 @@ Sources/TraceMem/
   Vocabulary.swift        Wörterbuch: vocabulary.txt parsen, Fehlerkennungen durch Begriffe ersetzen
   SystemAudioTap.swift    Core Audio Process Tap → PCM-Chunks
   MeetingSession.swift    Mikrofon + System-Tap → zwei Transcriber → TranscriptWriter
-  TranscriptWriter.swift  chronologisches, inkrementelles Markdown
+  MeetingClock.swift      Host-Zeit pro Quelle, Zeitachse über Lücken, Stille-Erkennung, testbar
+  MeetingMeter.swift      Spektrum je Meeting-Quelle im eigenen Actor (nicht auf dem Main Actor)
+  MeetingPanel.swift      schwebendes Meeting-Panel: Laufzeit, zwei Equalizer, Stopp, Zusammenfassung, Datei öffnen
+  MeetingPanelState.swift Panel-Zustände, Stille-Hinweise, Platzierung auf dem Bildschirm, testbar
+  TranscriptWriter.swift  chronologisches, inkrementelles Markdown mit Absatz pro Sprecherwechsel
   Diag.swift              Log nach ~/Library/Logs/trace-mem.log und Unified Logging
 Tests/TraceMemTests/      Controller-Abläufe mit Fakes, Matcher, Capture, Settings, Pasteboard, Cleanup, Vocabulary, TranscriptWriter, Buffer-Copy
 Resources/Info.plist      Bundle-ID dev.theinemann.trace-mem, Usage-Descriptions

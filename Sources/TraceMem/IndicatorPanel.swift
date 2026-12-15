@@ -8,7 +8,7 @@ import AppKit
 final class IndicatorPanel: RecordingIndicator {
     static let bandCount = EqualizerView.Style.hud.bandCount
 
-    private enum Palette {
+    enum Palette {
         static let text = NSColor(srgbRed: 0.96, green: 0.91, blue: 0.98, alpha: 1)
         static let dim = NSColor(srgbRed: 0.66, green: 0.55, blue: 0.72, alpha: 1)
         static let timecode = NSColor(srgbRed: 1, green: 0.58, blue: 0.92, alpha: 1)
@@ -287,7 +287,7 @@ final class IndicatorPanel: RecordingIndicator {
 
 /// Device front: dark violet face with a lighter top edge, thin magenta rim and a soft outer glow.
 @MainActor
-private final class DeviceView: NSView {
+final class DeviceView: NSView {
     private let sheen = CAGradientLayer()
 
     init() {
