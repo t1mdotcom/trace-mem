@@ -6,12 +6,6 @@ import os
 enum Cleanup {
     private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "cleanup")
 
-    static let summaryInstructions = """
-    Du fasst ein Meeting-Transkript zusammen. Sprecher "Ich" ist der Nutzer, "Andere" sind Gesprächspartner.
-    Gib auf Deutsch aus: 3-7 Stichpunkte zu Themen und Entscheidungen, danach eine Liste "Offene Punkte / To-dos".
-    Nur Inhalte aus dem Transkript, nichts erfinden. Antworte nur mit Markdown, ohne Einleitung.
-    """
-
     private static let rules = """
     Du korrigierst diktierten Text. Regeln:
     - Entferne Füllwörter (ähm, äh, also, halt, quasi, sozusagen) und Wortwiederholungen durch Versprecher.
@@ -32,12 +26,15 @@ enum Cleanup {
 
     enum Failure: Error, Equatable, CustomStringConvertible {
         case timeout, unavailable(String), process(String), implausible
+        /// Input too long for the model's context window (Apple on-device); the summary splits it further.
+        case tooLong
         var description: String {
             switch self {
             case .timeout: "Timeout"
             case .unavailable(let why): why
             case .process(let msg): msg
             case .implausible: "Antwort unplausibel"
+            case .tooLong: "Text zu lang für das Modell"
             }
         }
     }
@@ -81,19 +78,40 @@ enum Cleanup {
         }
     }
 
-    /// Meeting summary; nil when provider is off or generation fails (reason logged).
-    /// Longest a meeting summary may take; the meeting panel shows the elapsed time against it.
+    /// Longest one summary request may take; the meeting panel shows the elapsed time against it.
     static let summaryTimeout: Duration = .seconds(90)
 
-    static func summarize(_ transcript: String, settings: Settings) async -> (text: String?, failure: Failure?) {
+    /// Above this many characters a CLI summary is chunked too (far below the claude|codex context windows).
+    static let cliSummaryChars = 300_000
+
+    /// Input budget per summary request (F10). Apple on-device: about half the context window (tokens, ~4096;
+    /// reported as 0 while the model is not ready) at a conservative 3 characters per token; instructions and the
+    /// answer need the rest.
+    static func summaryChunkChars(for provider: Settings.Provider) -> Int {
+        switch provider {
+        case .apple:
+            let tokens = SystemLanguageModel.default.contextSize
+            return (tokens > 0 ? tokens : 4096) * 3 / 2
+        case .claude, .codex: return cliSummaryChars
+        case .none: return .max
+        }
+    }
+
+    /// Meeting summary in the meeting language (F10); nil when the provider is off or generation fails. Long
+    /// transcripts go through `MapReduceSummarizer`; `progress` reports the step (whole | part x of n | merging).
+    static func summarize(_ transcript: String, languageCode: String?, settings: Settings,
+                          progress: @escaping @Sendable (SummaryProgress) async -> Void) async -> (text: String?, failure: Failure?) {
         var effective = settings
         effective.provider = settings.summaryProvider ?? settings.provider
         let settings = effective
         guard settings.provider != .none, !transcript.isEmpty else { return (nil, nil) }
+        let summarizer = MapReduceSummarizer(maxChars: summaryChunkChars(for: settings.provider),
+                                             prompts: SummaryPrompts(languageCode: languageCode))
         do {
-            // ponytail: Apple on-device context is small (~4k tokens); long meetings fail → no summary. Chunking later if needed.
-            let out = try await withTimeout(summaryTimeout) {
-                try await generate(instructions: summaryInstructions, input: transcript, settings: settings)
+            let out = try await summarizer.run(transcript, progress: progress) { instructions, input in
+                try await withTimeout(summaryTimeout) {
+                    try await generate(instructions: instructions, input: input, settings: settings)
+                }
             }
             let t = out.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? (nil, .implausible) : (t, nil)
@@ -113,7 +131,8 @@ enum Cleanup {
             case .unavailable(let other): throw Failure.unavailable("Apple Intelligence: \(other)")
             }
             let session = LanguageModelSession(instructions: instructions)
-            return try await session.respond(to: raw, options: GenerationOptions(temperature: 0.1)).content
+            do { return try await session.respond(to: raw, options: GenerationOptions(temperature: 0.1)).content }
+            catch LanguageModelError.contextSizeExceeded { throw Failure.tooLong }
         case .claude:
             let args = ["-p", "--output-format", "text", "--model", settings.model ?? "haiku", instructions]
             return try await shell("claude", args, stdin: raw)

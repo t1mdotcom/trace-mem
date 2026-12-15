@@ -23,7 +23,7 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 | Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
-**Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
+**Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu, geschrieben in der Sprache des Meetings. Lange Meetings werden dafür in Teilen zusammengefasst und danach zusammengeführt, weil Apples on-device Modell nur etwa 4000 Token auf einmal verarbeitet; Claude und Codex bekommen den Text in einem Stück, solange er unter 300 000 Zeichen bleibt.
 
 ```
 ---
@@ -44,7 +44,7 @@ Während des Meetings schwebt oben rechts ein kleines Panel im Stil des Aufnahme
 
 - Laufzeit, je ein LED-Equalizer für **Ich** (Mikrofon) und **Andere** (System-Audio) mit der Zahl der bisher geschriebenen Zeilen, Knopf **Stopp**.
 - Hört eine Quelle 30 Sekunden lang nichts, wird ihr Streifen gedimmt und darunter steht ein Hinweis, z. B. „Andere: noch kein Ton – Systemaudio-Freigabe prüfen“.
-- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s), am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung, **Datei öffnen** und Schließen.
+- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s je Anfrage), bei langen Meetings „Zusammenfassung: Teil 3 von 12…“ und „Teile werden zusammengeführt…“. Am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung (z. B. „Apple-Intelligence-Modell lädt noch“) und dann **Wiederholen**, **Datei öffnen** und Schließen. Wiederholen schreibt die Zusammenfassung nachträglich in die Datei, solange sie seitdem niemand geändert hat.
 - Das Panel lässt sich mit der Maus verschieben (die Position bleibt gespeichert) und mit **−** auf die Kopfzeile minimieren. Bei „Bewegung reduzieren“ gibt es keine Überblendungen und nur einfache Pegel.
 
 Hinweise:
@@ -145,17 +145,19 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
   "inputDeviceUID": null,
   "inputDeviceName": null,
   "feedbackSounds": false,
-  "errorNotifications": false
+  "errorNotifications": false,
+  "historyEnabled": true
 }
 ```
 
 - `provider`: `apple` (Standard), `claude`, `codex` oder `none`. `model` gilt nur für die CLI-Provider.
 - `summaryProvider`: Provider für die Meeting-Zusammenfassung, `null` = wie `provider`. Praktisch: Cleanup on-device, Zusammenfassung über Claude.
 - `cleanupTimeoutMs`: gilt für Apple. CLI-Provider brauchen Prozessstart plus Netz und bekommen mindestens 15 s.
-- `locale`: z. B. `de-DE` oder `en-US`. `null` nimmt die Systemsprache.
+- `locale`: z. B. `de-DE` oder `en-US`. `null` = „System“: erste bevorzugte Sprache mit Spracherkennungsmodell.
 - `hotkey.keyCode`: macOS Virtual Keycode, `modifiers`: CGEventFlags-Maske.
 - `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
 - `feedbackSounds`, `errorNotifications`: Töne bei Start/Stopp und Mitteilung bei Fehlern, Standard `false`.
+- `historyEnabled`: Verlauf „Letzte Diktate“ in `history.json`, Standard `true`. `false` löscht die Datei und speichert nichts mehr.
 
 Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 
@@ -196,9 +198,13 @@ Sources/TraceMem/
   EqualizerView.swift     Retro-LED-Equalizer (Core Animation), wiederverwendbar
   Spectrum.swift          FFT (vDSP) → Frequenzbänder, Taktung, Pegel-Ballistik, testbar
   SpectrumFeed+PCM.swift  liest Samples aus AVAudioPCMBuffer für das Spektrum
-  Injector.swift          Pasteboard-Snapshot, ⌘V, Restore
+  Injector.swift          Pasteboard-Snapshot, Ziel-Prüfung (Accessibility), ⌘V, Restore
+  PasteTarget.swift       Regeln, wann ⌘V sicher ins Leere ginge, testbar
+  DictationHistory.swift  Verlauf der letzten 20 Diktate, history.json mit Rechten 0600, testbar
+  SpeechLanguage.swift    Wahl der Sprache für „System“ aus den bevorzugten Sprachen, Regions-Hinweis, testbar
   MicSelection.swift      Mikrofonwahl: Nutzer → eingebaut → Standard
   Cleanup.swift           Text-Cleanup und Meeting-Zusammenfassung: Apple FoundationModels / claude / codex
+  Summarizer.swift        Zusammenfassung langer Meetings in Teilen (Map-Reduce), Prompts je Sprache, testbar
   Vocabulary.swift        Wörterbuch: vocabulary.txt parsen, Fehlerkennungen durch Begriffe ersetzen
   SystemAudioTap.swift    Core Audio Process Tap → PCM-Chunks
   MeetingSession.swift    Mikrofon + System-Tap → zwei Transcriber → TranscriptWriter

@@ -60,12 +60,16 @@ private struct FakeError: LocalizedError {
     private(set) var isRunning = false
     var onSilence: (SilenceChange) -> Void = { _ in }
     var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
-    var onSummaryStarted: () -> Void = {}
+    var onSummaryProgress: (SummaryProgress) -> Void = { _ in }
     var startError: Error?
     var stopError: Error?
-    /// `stop` reports the summary phase (a summary provider is set).
-    var summarizes = false
+    /// Steps `stop` | `retrySummary` report (a summary provider is set), e.g. [.part(1, of: 2), .part(2, of: 2), .merging].
+    var summarySteps: [SummaryProgress] = []
     var summaryNote: String?
+    /// Results of later `retrySummary` calls (nil entry = summary works now).
+    var retryNotes: [String?] = []
+    var retryError: Error?
+    private(set) var retries = 0
     var starts = 0, stops = 0
     let file = URL(fileURLWithPath: "/tmp/meeting.md")
     /// Holds `start` until `releaseStart()` (stop pressed while mic and tap still open).
@@ -87,10 +91,18 @@ private struct FakeError: LocalizedError {
 
     func stop(settings: Settings) async throws -> MeetingResult {
         stops += 1
-        if summarizes { onSummaryStarted() }
+        summarySteps.forEach(onSummaryProgress)
         isRunning = false
         if let stopError { throw stopError }
-        return MeetingResult(file: file, summaryNote: summaryNote)
+        return MeetingResult(file: file, summaryNote: summaryNote, canRetrySummary: summaryNote != nil)
+    }
+
+    func retrySummary(settings: Settings) async throws -> MeetingResult {
+        retries += 1
+        if let retryError { throw retryError }
+        summarySteps.forEach(onSummaryProgress)
+        let note = retryNotes.isEmpty ? nil : retryNotes.removeFirst()
+        return MeetingResult(file: file, summaryNote: note, canRetrySummary: note != nil)
     }
 
     func levels(_ source: MeetingSource, at now: Double) -> [Float] { [] }
@@ -103,6 +115,7 @@ private struct FakeError: LocalizedError {
 @MainActor private final class FakeMeetingPanel: MeetingIndicator {
     var onStop: () -> Void = {}
     var onOpen: () -> Void = {}
+    var onRetry: () -> Void = {}
     /// nil = hidden.
     private(set) var state: MeetingPanelState?
     private(set) var states: [MeetingPanelState] = []
@@ -523,7 +536,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func meetingPanelFollowsStartSegmentsStopAndSummary() async {
     let h = await Harness()
-    h.meeting.summarizes = true
+    h.meeting.summarySteps = [.whole]
     h.meeting.summaryNote = "Zusammenfassung übersprungen: Timeout"
     h.controller.toggleMeeting()
     #expect(h.meetingPanel.state == .starting)
@@ -541,8 +554,8 @@ private struct FakeError: LocalizedError {
     #expect(h.meetingPanel.state == .finishing)
     #expect(h.controller.isStoppingMeeting)
     await h.controller.settle()
-    let result = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: Timeout")
-    #expect(Array(h.meetingPanel.states.suffix(3)) == [.finishing, .summarizing, .done(result)])
+    let result = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: Timeout", canRetrySummary: true)
+    #expect(Array(h.meetingPanel.states.suffix(3)) == [.finishing, .summarizing(.whole), .done(result)])
     #expect(h.controller.status.phase == .idle)
     #expect(h.env.opened.isEmpty)
 
@@ -1061,4 +1074,65 @@ private struct FakeError: LocalizedError {
 
     let explicit = await Harness(env: env) { $0.locale = "en-US" } // an explicit choice needs no hint
     #expect(explicit.controller.status.notice == nil)
+}
+
+// MARK: long summaries (F10)
+
+@MainActor @Test func longSummaryReportsEachPartToThePanel() async {
+    let h = await Harness()
+    h.meeting.summarySteps = [.part(1, of: 3), .part(2, of: 3), .part(3, of: 3), .merging]
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    #expect(Array(h.meetingPanel.states.suffix(6)) == [
+        .finishing, .summarizing(.part(1, of: 3)), .summarizing(.part(2, of: 3)), .summarizing(.part(3, of: 3)),
+        .summarizing(.merging), .done(MeetingResult(file: h.meeting.file)),
+    ])
+    #expect(MeetingPanelState.summarizing(.part(2, of: 3)).message == "Zusammenfassung: Teil 2 von 3…")
+}
+
+@MainActor @Test func failedSummaryCanBeRetriedFromThePanel() async {
+    let h = await Harness()
+    h.meeting.summaryNote = "Zusammenfassung übersprungen: Apple-Intelligence-Modell lädt noch"
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    let failed = MeetingResult(file: h.meeting.file, summaryNote: h.meeting.summaryNote, canRetrySummary: true)
+    #expect(h.meetingPanel.state == .done(failed))
+
+    h.meeting.summarySteps = [.whole]
+    h.meeting.retryNotes = [nil] // model ready now
+    h.meetingPanel.onRetry()
+    #expect(h.controller.isStoppingMeeting) // meeting item disabled while it runs
+    h.meetingPanel.onRetry() // ⊥ second run
+    await h.controller.settle()
+    #expect(h.meeting.retries == 1)
+    #expect(Array(h.meetingPanel.states.suffix(2)) == [.summarizing(.whole), .done(MeetingResult(file: h.meeting.file))])
+    #expect(!h.controller.isStoppingMeeting)
+
+    h.meetingPanel.onRetry() // nothing left to retry
+    await h.controller.settle()
+    #expect(h.meeting.retries == 1)
+}
+
+@MainActor @Test func retryOnAChangedFileKeepsItAndSaysWhy() async {
+    let h = await Harness()
+    h.meeting.summaryNote = "Zusammenfassung übersprungen: Timeout"
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+
+    h.meeting.retryError = FakeError("Datei wurde inzwischen geändert")
+    h.tap.pressOption() // a dictation runs meanwhile and must not be touched
+    h.meetingPanel.onRetry()
+    await h.controller.settle()
+    let reason = "Zusammenfassung nicht geschrieben: Datei wurde inzwischen geändert"
+    #expect(h.meetingPanel.state == .done(MeetingResult(file: h.meeting.file, summaryNote: reason)))
+    #expect(h.controller.status.notice == reason)
+    #expect(h.controller.status.phase == .recording)
+    h.tap.releaseOption()
+    await h.controller.settle()
 }

@@ -11,6 +11,7 @@ final class MeetingPanel: MeetingIndicator {
 
     var onStop: () -> Void = {}
     var onOpen: () -> Void = {}
+    var onRetry: () -> Void = {}
 
     private typealias Palette = IndicatorPanel.Palette
     private static let margin: CGFloat = 18 // room for the glow around the device
@@ -37,6 +38,7 @@ final class MeetingPanel: MeetingIndicator {
     private var stopButton: DeviceButton!
     private var closeButton: DeviceButton!
     private var openButton: DeviceButton!
+    private var retryButton: DeviceButton!
     private var strips: [MeetingSource: Strip] = [:]
     private let stripStack = NSStackView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -101,6 +103,9 @@ final class MeetingPanel: MeetingIndicator {
                                   tint: Palette.led(.listening)) { [weak self] in self?.onStop() }
         closeButton = DeviceButton(symbol: "xmark", label: "Schließen") { [weak self] in self?.hide() }
         openButton = DeviceButton(symbol: "doc.text", title: "DATEI ÖFFNEN", label: "Datei öffnen") { [weak self] in self?.onOpen() }
+        retryButton = DeviceButton(symbol: "arrow.clockwise", title: "WIEDERHOLEN", label: "Zusammenfassung wiederholen") { [weak self] in
+            self?.onRetry()
+        }
 
         let header = NSStackView(views: [led, titleLabel, NSView(), timeLabel, collapseButton, stopButton, closeButton])
         header.orientation = .horizontal
@@ -139,7 +144,7 @@ final class MeetingPanel: MeetingIndicator {
         fileLabel.textColor = Palette.text
         fileLabel.lineBreakMode = .byTruncatingMiddle
         fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        doneRow.setViews([fileLabel, NSView(), openButton], in: .leading)
+        doneRow.setViews([fileLabel, NSView(), retryButton, openButton], in: .leading)
         doneRow.orientation = .horizontal
         doneRow.spacing = 8
         doneRow.alignment = .centerY
@@ -259,6 +264,7 @@ final class MeetingPanel: MeetingIndicator {
         if case .done(let r) = state {
             closeButton.isHidden = false
             doneRow.isHidden = false
+            retryButton.isHidden = !r.canRetrySummary
             fileLabel.stringValue = r.file.lastPathComponent
             fileLabel.toolTip = r.file.path
         } else {
@@ -280,19 +286,26 @@ final class MeetingPanel: MeetingIndicator {
         renderClock()
     }
 
-    /// Timecode while recording, elapsed vs. limit while summarizing.
+    /// Timecode while recording; while summarizing the elapsed time, against the request limit for one request or
+    /// with the parts done so far for a long meeting (F10).
     private func renderClock() {
         let elapsed = since.map { Date().timeIntervalSince($0) } ?? 0
+        let clock = String(format: "%d:%02d", Int(elapsed) / 60, Int(elapsed) % 60)
         switch state {
         case .recording:
             let s = Int(elapsed)
             timeLabel.stringValue = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
                 : String(format: "%02d:%02d", s / 60, s % 60)
-        case .summarizing:
+        case .summarizing(.whole):
             let limit = Double(Cleanup.summaryTimeout.components.seconds)
             progress.fraction = min(1, elapsed / limit)
-            timeLabel.stringValue = String(format: "%d:%02d / %d:%02d", Int(elapsed) / 60, Int(elapsed) % 60,
-                                           Int(limit) / 60, Int(limit) % 60)
+            timeLabel.stringValue = clock + String(format: " / %d:%02d", Int(limit) / 60, Int(limit) % 60)
+        case .summarizing(.part(let index, let count)):
+            progress.fraction = Double(index - 1) / Double(count)
+            timeLabel.stringValue = clock
+        case .summarizing(.merging):
+            progress.fraction = 1
+            timeLabel.stringValue = clock
         case .finishing:
             progress.fraction = 0
             timeLabel.stringValue = ""
