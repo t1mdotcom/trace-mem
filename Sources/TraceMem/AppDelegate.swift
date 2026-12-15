@@ -24,14 +24,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let micMenu = NSMenu()
     private let localeMenu = NSMenu()
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
+    private let soundsItem = NSMenuItem(title: "Töne bei Start und Stopp", action: #selector(toggleSounds), keyEquivalent: "")
+    private let notificationsItem = NSMenuItem(title: "Mitteilung bei Fehlern", action: #selector(toggleNotifications), keyEquivalent: "")
 
     override init() {
         let loaded = Settings.load() // V24: reading never writes
         settingsWarning = loaded.warning
         let meeting = MeetingSession()
         self.meeting = meeting
-        controller = AppController(settings: loaded.settings, dictation: Dictation(), meeting: meeting,
-                                   indicator: IndicatorPanel(), hotkey: HotkeyTap(), capture: HotkeyCapturePanel(),
+        let spectrum = SpectrumFeed(bandCount: IndicatorPanel.bandCount)
+        controller = AppController(settings: loaded.settings, dictation: Dictation(spectrum: spectrum), meeting: meeting,
+                                   indicator: IndicatorPanel(spectrum: spectrum), hotkey: HotkeyTap(), capture: HotkeyCapturePanel(),
                                    env: SystemEnvironment(settingsUnreadable: loaded.unreadable))
         super.init()
     }
@@ -101,6 +104,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         summaryItem.submenu = summaryMenu
         menu.addItem(summaryItem)
         menu.addItem(actionItem("Wörterbuch bearbeiten…", #selector(editVocabulary)))
+        soundsItem.target = self
+        notificationsItem.target = self
+        menu.addItem(soundsItem)
+        menu.addItem(notificationsItem)
         refreshProviderItems()
         menu.addItem(.separator())
 
@@ -157,6 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshHotkeyItems() {
         hotkeyItem.title = "Hotkey ändern… (aktuell: \(settings.hotkey.displayName))"
         modeItem.title = settings.hotkey.mode == .hold ? "Modus: Halten zum Sprechen" : "Modus: Drücken für Start/Stopp"
+        soundsItem.state = settings.feedbackSounds ? .on : .off
+        notificationsItem.state = settings.errorNotifications ? .on : .off
     }
 
     @objc private func changeHotkey() { controller.changeHotkey() }
@@ -164,6 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleMode() {
         settings.hotkey.mode = settings.hotkey.mode == .hold ? .toggle : .hold
     }
+
+    // MARK: feedback (V28)
+
+    @objc private func toggleSounds() { settings.feedbackSounds.toggle() }
+
+    @objc private func toggleNotifications() { settings.errorNotifications.toggle() }
 
     // MARK: meeting mode (T15/T16)
 

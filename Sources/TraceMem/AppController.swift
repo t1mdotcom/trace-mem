@@ -11,10 +11,8 @@ struct HotkeyEvent: Equatable, Sendable {
     var autorepeat = false
 }
 
-/// Push-to-talk speech recognition (`Dictation`).
+/// Push-to-talk speech recognition (`Dictation`). Band levels for the HUD go straight to the panel (`SpectrumFeed`).
 @MainActor protocol DictationEngine: AnyObject {
-    /// Mic level in dB or nil when not recording.
-    var level: Float? { get }
     var onUpdate: (String) -> Void { get set }
     var onAssetProgress: (Double) -> Void { get set }
     func ensureAssets(locale: Locale) async throws
@@ -31,12 +29,16 @@ struct HotkeyEvent: Equatable, Sendable {
     func stop(settings: Settings) async throws -> URL
 }
 
-/// Floating recording HUD (`IndicatorPanel`).
+/// Floating recording HUD (`IndicatorPanel`). `show` makes it visible; terminal states hide themselves (V28).
 @MainActor protocol RecordingIndicator: AnyObject {
-    func show(status: String, level: @escaping @MainActor () -> Float?)
+    func show(_ state: IndicatorState)
+    /// Live transcript; stays visible through the later states (O3).
     func update(text: String)
     func hide()
 }
+
+/// Short feedback sounds around a recording (optional, `Settings.feedbackSounds`).
+enum SoundCue: Sendable { case start, stop }
 
 /// Global key tap (`HotkeyTap`). Delivers raw events; matching happens in the controller.
 @MainActor protocol HotkeyEventSource: AnyObject {
@@ -55,7 +57,7 @@ struct HotkeyEvent: Equatable, Sendable {
     func present()
 }
 
-/// Stateless side effects: locale lookup, files, cleanup providers, pasteboard, workspace, log.
+/// Stateless side effects: locale lookup, files, cleanup providers, pasteboard, workspace, sounds, notifications, log.
 @MainActor protocol AppEnvironment: AnyObject {
     func resolveLocale(_ preferred: String?) async -> Locale
     func loadVocabulary() throws -> Vocabulary
@@ -63,6 +65,9 @@ struct HotkeyEvent: Equatable, Sendable {
     func paste(_ text: String) async
     func open(_ url: URL)
     func save(_ settings: Settings) throws
+    func play(_ cue: SoundCue)
+    /// System notification for a failed action (V28); only called when `Settings.errorNotifications` is on.
+    func notifyError(_ message: String)
     func logError(_ message: String)
 }
 
@@ -211,19 +216,26 @@ final class AppController {
         if status.phase == .idle, status.blockers[.model] != nil, !assetsInstalling { installAssets() }
     }
 
-    // MARK: pipeline (T9): hold → record → release → finalize → inject
+    // MARK: pipeline (T9): hold → record → release → finalize → inject. HUD: listening → transcribing → cleanup →
+    // pasted | empty | failed (V28)
 
     private func startRecording() {
-        guard status.canStart, startTask == nil else { retryFailedModelInstall(); return } // V11
+        guard status.canStart, startTask == nil else { // V11
+            if status.phase == .idle, startTask == nil, let reason = status.blockerReason {
+                indicator.show(.blocked(reason)) // V28: a press is never answered with nothing
+            }
+            retryFailedModelInstall()
+            return
+        }
         status.notice = nil
         status.phase = .recording
-        indicator.show(status: "…", level: { [unowned self] in dictation.level })
+        indicator.show(.listening)
+        if settings.feedbackSounds { env.play(.start) }
         startTask = spawn { [unowned self] in
             do { try await dictation.start(locale: await env.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID) }
             catch {
                 startTask = nil // V19: a failed start must not keep blocking the next one
                 fail("Aufnahme: \(error.localizedDescription)")
-                indicator.hide()
             }
         }
     }
@@ -231,25 +243,32 @@ final class AppController {
     private func stopRecording() {
         guard status.phase == .recording else { return }
         status.phase = .transcribing
+        indicator.show(.transcribing)
+        if settings.feedbackSounds { env.play(.stop) }
         spawn { [unowned self] in
             await startTask?.value // short press: wait until start finished (V5)
             startTask = nil
+            guard status.phase == .transcribing else { return } // the start failed and already reported why
             do {
                 let raw = try await dictation.stop()
                 let vocabulary = loadVocabulary()
                 var text = vocabulary.apply(to: raw) // V17: before cleanup, so the V2 fallback is corrected too
                 if !text.isEmpty, settings.provider != .none {
                     status.phase = .cleanup
-                    indicator.update(text: "Korrigiere…")
+                    indicator.show(.cleanup)
                     let r = await env.cleanup(text, terms: vocabulary.terms, settings: settings)
                     text = r.text
                     if let f = r.failure { status.notice = "Korrektur übersprungen: \(f.description)" }
                 }
-                indicator.hide()
-                if !text.isEmpty { await env.paste(text) }
+                if text.isEmpty {
+                    indicator.show(.empty)
+                } else {
+                    await env.paste(text)
+                    indicator.update(text: text)
+                    indicator.show(.pasted(note: status.notice)) // notice: cleanup skipped or vocabulary unreadable
+                }
                 if status.phase == .transcribing || status.phase == .cleanup { status.phase = .idle }
             } catch {
-                indicator.hide()
                 fail("Transkription: \(error.localizedDescription)")
             }
         }
@@ -268,10 +287,13 @@ final class AppController {
         }
     }
 
-    /// V19: report and return to idle; the next hotkey press starts again.
+    /// V19: report and return to idle; the next hotkey press starts again. V28: also on the HUD and, if wanted,
+    /// as a notification, because the menu bar may be hidden.
     private func fail(_ message: String) {
         env.logError(message)
         status.fail(message)
+        indicator.show(.failed(message))
+        if settings.errorNotifications { env.notifyError(message) }
     }
 
     /// V18: unreadable file → reason in the status line, dictation continues uncorrected.
