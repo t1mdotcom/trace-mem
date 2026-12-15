@@ -17,8 +17,13 @@ final class HotkeyCapturePanel: NSObject, NSWindowDelegate {
     /// Starts capturing and shows the panel on the active Space.
     func show(current: HotkeyBinding, onResult: @escaping @MainActor (HotkeyBinding?) -> Void) {
         begin(current: current, onResult: onResult)
-        NSApp.activate()
         window?.center()
+        present()
+    }
+
+    /// Brings the open panel to the front.
+    func present() {
+        NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
 

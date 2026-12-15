@@ -284,6 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func changeHotkey() {
+        // already open: restarting would report the old capture and re-enable the tap mid-capture
+        guard !capturePanel.isCapturing else { capturePanel.present(); return }
         hotkey.stop() // don't trigger recordings while capturing
         capturePanel.show(current: settings.hotkey) { [unowned self] binding in // V22: called on every way out
             if var b = binding {
