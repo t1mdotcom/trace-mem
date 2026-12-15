@@ -107,3 +107,19 @@ import Testing
     try w.finish(summary: nil, ended: Date(timeIntervalSince1970: 30))
     #expect(try String(contentsOf: url, encoding: .utf8).hasSuffix("---\n\n" + expected + "[00:00:20] Ich: Tschüss.\n"))
 }
+
+/// Review #6: a line that arrives after its neighbours were flushed (no hold, beyond the window) sits at the end of
+/// the incremental file; the final rewrite puts it in time order (stable for equal starts).
+@Test func finishedFileIsSortedByStart() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("tm-\(UUID()).md")
+    defer { try? FileManager.default.removeItem(at: url) }
+    var w = try TranscriptWriter(url: url, started: Date(timeIntervalSince1970: 0))
+    w.reorderWindow = 1
+    for (t, text) in [(1.0, "eins"), (20, "zwanzig"), (30, "dreißig"), (5, "fünf spät"), (20, "zwanzig b")] {
+        try w.add(.init(start: t, speaker: "Ich", text: text))
+    }
+    try w.finish(summary: nil, ended: Date(timeIntervalSince1970: 40))
+    let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").filter { $0.hasPrefix("[") }
+    #expect(lines.map { String($0.split(separator: ": ", maxSplits: 1)[1]) } == ["eins", "fünf spät", "zwanzig", "zwanzig b", "dreißig"])
+    #expect(w.written.map(\.start) == [1, 5, 20, 20, 30])
+}

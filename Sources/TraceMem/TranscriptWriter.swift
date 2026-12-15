@@ -54,9 +54,11 @@ struct TranscriptWriter {
         return min(newest - reorderWindow, open - 0.001)
     }
 
-    /// Flushes everything and rewrites the file with end/duration + optional summary.
+    /// Flushes everything and rewrites the file with end/duration + optional summary. The rewrite is sorted by start
+    /// (stable), so lines that came too late for the incremental file still end up in time order (V10, V31).
     mutating func finish(summary: String?, ended: Date = Date()) throws {
         try flush(upTo: .infinity)
+        written = written.enumerated().sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
         var out = Self.header(start: started, end: ended, timeZone: timeZone)
         out += Self.body(written)
         if let summary, !summary.isEmpty { out += "\n## Zusammenfassung\n\n\(summary)\n" }
