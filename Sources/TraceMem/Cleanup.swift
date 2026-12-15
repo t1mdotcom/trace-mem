@@ -143,6 +143,7 @@ enum Cleanup {
             p.standardInput = FileHandle.nullDevice
             try p.run()
         }
+        let sent = (args + [input ?? ""]).joined(separator: "\n")
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<String, Error>) in
                 p.terminationHandler = { proc in
@@ -151,10 +152,19 @@ enum Cleanup {
                         c.resume(returning: String(decoding: data, as: UTF8.self))
                     } else {
                         let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                        c.resume(throwing: Failure.process("\(tool) exit \(proc.terminationStatus): \(e.prefix(120))"))
+                        c.resume(throwing: Failure.process("\(tool) exit \(proc.terminationStatus): \(errorSummary(stderr: e, sent: sent))"))
                     }
                 }
             }
         } onCancel: { p.terminate() }
+    }
+
+    /// Last stderr line that is not an echo of what we sent. The reason lands in the log and the
+    /// status line, and CLIs like codex echo the prompt (incl. dictated text) on stderr (V25).
+    static func errorSummary(stderr: String, sent: String) -> String {
+        let line = stderr.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty && !sent.contains($0) }
+        return String((line ?? "").prefix(120))
     }
 }

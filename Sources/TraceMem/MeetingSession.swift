@@ -168,7 +168,7 @@ final class MeetingSession {
     }
 
     private func record(_ seg: TranscriptWriter.Segment) {
-        Diag.log("segment \(seg.speaker) @\(seg.start): \(seg.text)")
+        Diag.log("segment \(seg.speaker) @\(String(format: "%.1f", seg.start))s, \(seg.text.count) chars") // V25: ⊥ text
         do { try writer?.add(seg); onSegment(seg) }
         catch { Diag.error("write: \(error)") }
     }

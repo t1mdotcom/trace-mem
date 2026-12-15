@@ -34,6 +34,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - menubar menu: status (idle/recording/transcribing/cleanup) · Mikrofon submenu (Automatisch + device list, rebuilt on open) · Hotkey ändern… (shows current binding) · hold/toggle mode · toggle cleanup · provider picker · Wörterbuch bearbeiten… · permissions status w/ "open System Settings" links · quit.
 - meeting out (P2): `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md`, name taken → `<…>_2.md`, `_3`… → frontmatter `{start, end, duration}` + lines `[HH:MM:SS] Ich|Andere: text` + `## Zusammenfassung` ? if cleanup provider set.
 - system audio (P2): `CATapDescription` process tap (all processes, stereo mix) → `AVAudioEngine`-free `AudioUnit` HAL input → PCM buffer stream.
+- log: `~/Library/Logs/trace-mem.log` (`Diag`) + unified log. Size > 1 MB → move to `trace-mem.log.1` (older dropped). Content: states, timings, lengths, errors only.
 - cmd: `scripts/bundle.sh` → `build/trace-mem.app` (uses `DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer` if `xcode-select -p` is CLT); stdout also carries `swift build` log, last line = app path ∴ callers `| tail -1`; `scripts/run.sh` → bundle + open.
 - release: `scripts/release.sh <semver>` → `swift test` · release bundle w/ `VERSION` in plist · `build/trace-mem-<v>.zip` (ditto) · tag `v<v>` · `gh release create` w/ notes · bump `packaging/trace-mem.rb` (version, sha256) · push cask to tap repo `t1mdotcom/homebrew-tap` (`Casks/trace-mem.rb`).
 - install: `brew install --cask t1mdotcom/tap/trace-mem`. Not notarized → caveats: Settings → Privacy & Security → "Open Anyway" | `xattr -dr com.apple.quarantine` | `brew install --no-quarantine`. ⊥ right-click open (dead since macOS 15). Cask `depends_on macos: :golden_gate` (= macOS 27, symbol form = minimum; string form `">= :x"` deprecated).
@@ -65,6 +66,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V22: hotkey capture panel ends any way (captured, Esc, Abbrechen, close button) → local key monitor removed + callback exactly once ∴ global hotkey re-enabled. ⊥ stray capture after close.
 - V23: meeting file ⊥ overwrites existing file (unique name + exclusive create).
 - V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
+- V25: log (file + unified) ⊥ transcript | dictation text, ⊥ CLI stderr lines echoing sent text. Segments → speaker, time, char count. Log file bounded (rotation).
 
 ## §T Tasks
 
@@ -94,10 +96,12 @@ T25|x|Matcher: modifier-only + key → `.cancel` (`Dictation.cancel`, ⊥ inject
 T21|x|Hotkey capture panel: close button + Abbrechen end capture, keycaps of current binding, `.moveToActiveSpace`; tests|I.hotkey capture,V12,V22
 T22|x|Codex provider: drop removed `--quiet`, add `--skip-git-repo-check` (cwd `/`), `--ephemeral`, read-only sandbox; opt-in CLI test `TRACE_MEM_CLI_TESTS=1`|I.cleanup cmd (codex),V2
 T23|x|Data loss: unique meeting filename + `.withoutOverwriting`, settings per-field decode + `Loaded.warning` + `.broken` backup, save errors in status line; tests|I.settings,I.meeting out,V9,V23,V24
+T24|x|Log: meeting segments w/o text, CLI error summary w/o echoed input, rotation at 1 MB → `.1`; tests|I.log,V1,V25
 
 ## §B Bugs
 
 id|date|cause|fix
+B11|2026-12-15|`MeetingSession.record` logged every segment w/ text (incl. room talk via mic) → meeting content plaintext in `trace-mem.log`, ⊥ rotation; codex stderr echoes prompt → could reach log via `Failure.process`|V25
 B10|2026-12-15|`Settings` synthesized `Decodable`: 1 missing \| invalid field (e.g. file w/o `cleanupTimeoutMs`) → whole file → defaults, ⊥ hint; next menu change overwrote file; save errors swallowed by `try?`|V24
 B9|2026-12-15|meeting filename minute precision + `TranscriptWriter.init` atomic write → 2nd meeting same minute overwrote 1st|V23
 B8|2026-12-15|`codex exec --quiet` → codex-cli 0.177.4 "unexpected argument"; also ⊥ `--skip-git-repo-check` while app cwd = `/` → "Not inside a trusted directory" → codex cleanup always fell back to raw|I.cleanup cmd (codex)
