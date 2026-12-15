@@ -24,6 +24,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let micMenu = NSMenu()
     private let localeMenu = NSMenu()
     private let historyMenu = NSMenu()
+    private struct LocaleMenuKey: Equatable {
+        var languages: SpeechLanguages?
+        var locale: String?
+    }
+    private var renderedLocaleMenu: LocaleMenuKey?
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
     private let soundsItem = NSMenuItem(title: "Töne bei Start und Stopp", action: #selector(toggleSounds), keyEquivalent: "")
     private let notificationsItem = NSMenuItem(title: "Mitteilung bei Fehlern", action: #selector(toggleNotifications), keyEquivalent: "")
@@ -76,12 +81,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(modeItem)
         refreshHotkeyItems()
         let localeItem = NSMenuItem(title: "Sprache", action: nil, keyEquivalent: "")
-        for (title, id) in [(Self.systemLocaleTitle(), nil), ("Deutsch", "de-DE"), ("English", "en-US")] as [(String, String?)] {
-            let it = NSMenuItem(title: title, action: #selector(pickLocale(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = id
-            localeMenu.addItem(it)
-        }
         localeItem.submenu = localeMenu
         menu.addItem(localeItem)
         refreshLocaleItems()
@@ -193,16 +192,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: locale
 
-    /// "System (Englisch)" instead of a raw identifier like `en_US@rg=dezzzz` (O6): names the language
-    /// the system choice resolves to.
-    private static func systemLocaleTitle(_ current: Locale = .current) -> String {
-        let name = current.language.languageCode
-            .flatMap { Locale(identifier: "de_DE").localizedString(forLanguageCode: $0.identifier) }
-        return "System (\(name ?? current.identifier))"
-    }
-
+    /// "System (Englisch)" names the language "System" resolves to (O6, F8), never a raw identifier. Each entry says
+    /// when its speech model is not installed yet. With "System" chosen and a region language that differs (English
+    /// macOS in Germany), an extra entry sets that language explicitly; the region alone never switches it.
     private func refreshLocaleItems() {
-        for it in localeMenu.items { it.state = (it.representedObject as? String) == settings.locale ? .on : .off }
+        let languages = controller.languages
+        // render() runs on every status change (e.g. each model download tick): rebuild only when the input changed
+        let key = LocaleMenuKey(languages: languages, locale: settings.locale)
+        guard key != renderedLocaleMenu else { return }
+        renderedLocaleMenu = key
+        func suffix(_ id: String) -> String {
+            guard let languages, !languages.isInstalled(Locale(identifier: id)) else { return "" }
+            return " – Modell nicht installiert"
+        }
+        localeMenu.removeAllItems()
+        let system = languages.map { "System (\(SpeechLanguage.name($0.system)))" + suffix(SpeechLanguage.id($0.system)) } ?? "System"
+        var entries: [(String, String?)] = [(system, nil), ("Deutsch" + suffix("de-DE"), "de-DE"), ("English" + suffix("en-US"), "en-US")]
+        if let custom = settings.locale, !["de-DE", "en-US"].contains(custom) { // e.g. set via the region entry
+            entries.append((SpeechLanguage.name(Locale(identifier: custom)) + suffix(custom), custom))
+        }
+        for (title, id) in entries {
+            let it = NSMenuItem(title: title, action: #selector(pickLocale(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = id
+            it.state = id == settings.locale ? .on : .off
+            localeMenu.addItem(it)
+        }
+        if settings.locale == nil, let region = languages?.regionSuggestion {
+            localeMenu.addItem(.separator())
+            let id = SpeechLanguage.id(region.locale)
+            let it = NSMenuItem(title: "Region \(region.regionName): \(SpeechLanguage.name(region.locale)) verwenden",
+                                action: #selector(pickLocale(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = id
+            localeMenu.addItem(it)
+        }
     }
 
     @objc private func pickLocale(_ sender: NSMenuItem) { controller.changeLocale(sender.representedObject as? String) }

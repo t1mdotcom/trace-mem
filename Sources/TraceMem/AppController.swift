@@ -77,6 +77,8 @@ enum SoundCue: Sendable { case start, stop }
 /// Stateless side effects: locale lookup, files, cleanup providers, pasteboard, workspace, sounds, notifications, log.
 @MainActor protocol AppEnvironment: AnyObject {
     func resolveLocale(_ preferred: String?) async -> Locale
+    /// "System" language, region alternative and installed models for the language menu (F8).
+    func speechLanguages() async -> SpeechLanguages
     func loadVocabulary() throws -> Vocabulary
     func cleanup(_ text: String, terms: [String], settings: Settings) async -> (text: String, failure: Cleanup.Failure?)
     /// ⌘V into the focused app; `notPasted` leaves the text on the clipboard (V35).
@@ -126,6 +128,10 @@ final class AppController {
     private(set) var history = DictationHistory() {
         didSet { onChange() }
     }
+    /// Language menu data; nil until looked up after launch.
+    private(set) var languages: SpeechLanguages? {
+        didSet { onChange() }
+    }
     /// Meeting file is being finalized (summary can take a while); the menu item is disabled meanwhile.
     private(set) var isStoppingMeeting = false {
         didSet { onChange() }
@@ -150,6 +156,8 @@ final class AppController {
     private var startTask: Task<Void, Never>?
     private var assetGeneration = 0
     private var assetsInstalling = false
+    /// Language of the model being installed, for the progress text.
+    private var installingLanguage = ""
     /// Async flows in progress, so `settle()` can wait for them.
     private var work: [Int: Task<Void, Never>] = [:]
     private var workCounter = 0
@@ -168,7 +176,7 @@ final class AppController {
 
         dictation.onUpdate = { [indicator] text in indicator.update(text: text) }
         dictation.onAssetProgress = { [unowned self] p in
-            if p < 1 { status.setBlocker(.model, "Sprachmodell lädt \(Int(p * 100))%") }
+            if p < 1 { status.setBlocker(.model, "Sprachmodell \(installingLanguage) lädt \(Int(p * 100))%") }
         }
         meeting.onSilence = { [unowned self] change in meetingSilence(change) }
         meeting.onSegment = { [unowned self] segment in meetingSegment(segment) }
@@ -229,21 +237,34 @@ final class AppController {
         }
     }
 
-    /// V6: install the speech model for the current locale; blocks dictation until done or failed.
+    /// V6: install the speech model for the current locale; blocks dictation until done or failed. The reason names
+    /// the language (F8), so a model for the wrong language is visible in the menu and on the HUD.
     private func installAssets() {
         assetGeneration += 1
         let generation = assetGeneration
         assetsInstalling = true
         spawn { [unowned self] in
             var reason: String?
-            do { try await dictation.ensureAssets(locale: await env.resolveLocale(settings.locale)) }
+            let locale = await env.resolveLocale(settings.locale)
+            installingLanguage = SpeechLanguage.name(locale)
+            do { try await dictation.ensureAssets(locale: locale) }
             catch {
                 env.logError("speech model: \(error)")
-                reason = "Sprachmodell: \(error.localizedDescription)"
+                reason = "Sprachmodell \(SpeechLanguage.name(locale)): \(error.localizedDescription)"
             }
             guard generation == assetGeneration else { return } // superseded by a locale change
             assetsInstalling = false
             status.setBlocker(.model, reason)
+            await refreshLanguages()
+        }
+    }
+
+    /// F8: "System" without any preferred language that has speech recognition says so; the menu shows the rest.
+    private func refreshLanguages() async {
+        let found = await env.speechLanguages()
+        languages = found
+        if settings.locale == nil, let wanted = found.unsupportedPreferred {
+            status.notice = "Keine Spracherkennung für \(wanted) – \(SpeechLanguage.name(found.system)) aktiv"
         }
     }
 

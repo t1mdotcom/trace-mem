@@ -188,7 +188,9 @@ private struct FakeError: LocalizedError {
     private(set) var saved: [Settings] = []
     private(set) var errors: [String] = []
 
-    func resolveLocale(_ preferred: String?) async -> Locale { Locale(identifier: preferred ?? "de-DE") }
+    func resolveLocale(_ preferred: String?) async -> Locale { Locale(identifier: preferred ?? languages.system.identifier) }
+    var languages = SpeechLanguages(system: Locale(identifier: "de-DE"), installed: ["de-DE"])
+    func speechLanguages() async -> SpeechLanguages { languages }
 
     func loadVocabulary() throws -> Vocabulary {
         if let vocabularyError { throw vocabularyError }
@@ -405,10 +407,10 @@ private struct FakeError: LocalizedError {
     h.dictation.assetErrors = [FakeError("offline")]
     h.controller.changeLocale("en-US")
     await h.controller.settle()
-    #expect(h.controller.status.title == "Blockiert – Sprachmodell: offline")
+    #expect(h.controller.status.title == "Blockiert – Sprachmodell Englisch: offline") // F8: names the language
 
     h.tap.pressOption()
-    #expect(h.indicator.state == .blocked("Sprachmodell: offline")) // V28: the press is answered on the HUD
+    #expect(h.indicator.state == .blocked("Sprachmodell Englisch: offline")) // V28: the press is answered on the HUD
     await h.controller.settle()
     #expect(h.dictation.starts == 0)
     #expect(h.dictation.assetInstalls == 3) // launch, locale change, retry
@@ -1022,4 +1024,41 @@ private struct FakeError: LocalizedError {
     #expect(h.env.pasted == ["eins"])
     h.tap.releaseOption()
     await h.controller.settle()
+}
+
+// MARK: language (F8)
+
+@MainActor @Test func modelDownloadNamesTheLanguage() async {
+    let h = await Harness()
+    h.dictation.onAssetProgress(0.4)
+    #expect(h.controller.status.title == "Blockiert – Sprachmodell Deutsch lädt 40%")
+    h.tap.pressOption()
+    #expect(h.indicator.state == .blocked("Sprachmodell Deutsch lädt 40%"))
+    h.tap.releaseOption()
+    await h.controller.settle()
+}
+
+@MainActor @Test func languagesAreLookedUpForTheMenu() async {
+    let env = FakeEnvironment()
+    let region = RegionSuggestion(regionName: "Deutschland", locale: Locale(identifier: "de-DE"))
+    env.languages = SpeechLanguages(system: Locale(identifier: "en-US"), regionSuggestion: region, installed: ["en-US"])
+    let h = await Harness(env: env)
+    #expect(h.controller.languages?.system == Locale(identifier: "en-US"))
+    #expect(h.controller.languages?.regionSuggestion == region)
+    #expect(h.controller.status.notice == nil)
+
+    h.controller.changeLocale("de-DE") // menu "Region Deutschland: Deutsch verwenden" sets it explicitly
+    await h.controller.settle()
+    #expect(h.controller.settings.locale == "de-DE")
+    #expect(h.env.saved.last?.locale == "de-DE")
+}
+
+@MainActor @Test func systemLanguageWithoutSpeechModelSaysWhichIsUsed() async {
+    let env = FakeEnvironment()
+    env.languages = SpeechLanguages(system: Locale(identifier: "de-DE"), unsupportedPreferred: "Klingonisch")
+    let h = await Harness(env: env)
+    #expect(h.controller.status.notice == "Keine Spracherkennung für Klingonisch – Deutsch aktiv")
+
+    let explicit = await Harness(env: env) { $0.locale = "en-US" } // an explicit choice needs no hint
+    #expect(explicit.controller.status.notice == nil)
 }

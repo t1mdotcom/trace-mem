@@ -27,9 +27,19 @@ final class Dictation: DictationEngine {
 
     init(spectrum: SpectrumFeed) { self.spectrum = spectrum }
 
+    /// Explicit setting → its equivalent; nil ("System") → first preferred language with a model (F8).
     static func resolveLocale(_ preferred: String?) async -> Locale {
-        let want = preferred.map(Locale.init(identifier:)) ?? Locale.current
-        return await SpeechTranscriber.supportedLocale(equivalentTo: want) ?? Locale(identifier: "de-DE")
+        if let preferred {
+            return await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: preferred)) ?? SpeechLanguage.fallback
+        }
+        return SpeechLanguage.system(preferred: Locale.preferredLanguages, supported: await SpeechTranscriber.supportedLocales)
+            ?? SpeechLanguage.fallback
+    }
+
+    static func speechLanguages() async -> SpeechLanguages {
+        SpeechLanguage.languages(preferred: Locale.preferredLanguages, region: Locale.current.region?.identifier,
+                                 supported: await SpeechTranscriber.supportedLocales,
+                                 installed: await SpeechTranscriber.installedLocales)
     }
 
     /// V6: make sure the on-device model for `locale` is installed; reports progress.

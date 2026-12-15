@@ -26,6 +26,8 @@ final class SystemEnvironment: AppEnvironment {
 
     func resolveLocale(_ preferred: String?) async -> Locale { await Dictation.resolveLocale(preferred) }
 
+    func speechLanguages() async -> SpeechLanguages { await Dictation.speechLanguages() }
+
     func loadVocabulary() throws -> Vocabulary { try Vocabulary.load() }
 
     func cleanup(_ text: String, terms: [String], settings: Settings) async -> (text: String, failure: Cleanup.Failure?) {

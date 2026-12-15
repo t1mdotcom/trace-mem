@@ -52,7 +52,7 @@ Hinweise:
 - Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Kommt 30 Sekunden lang kein Ton (auch wenn gar keine Puffer ankommen), warnt die App in der Statuszeile, bis wieder etwas zu hören ist; dasselbe gilt für ein stummes Mikrofon.
 - Über Lautsprecher hört das Mikrofon auch die anderen Teilnehmer, dann tauchen Sätze doppelt auf. Mit Kopfhörern ist die Trennung sauber.
 - Keine Sprecher-Erkennung innerhalb einer Quelle. Alle Gegenstellen heißen `Andere`.
-- Sprache im Menü unter **Sprache** wählen. Die System-Locale ist der Standard.
+- Sprache im Menü unter **Sprache** wählen. Standard ist „System“, siehe [Bedienung](#bedienung).
 - Zum Skripten: `notifyutil -p dev.theinemann.trace-mem.meeting` schaltet den Meeting-Modus um.
 
 ## Voraussetzungen
@@ -109,7 +109,7 @@ rm key.pem dev.p12
 
 Falls die Freigabe trotzdem hängt: `tccutil reset Accessibility dev.theinemann.trace-mem`, App neu starten, erneut erteilen.
 
-Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht in der Statuszeile des Menüs, bis dahin ist die Aufnahme blockiert.
+Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht mit dem Namen der Sprache in der Statuszeile des Menüs (z. B. „Sprachmodell Deutsch lädt 40 %“), bis dahin ist die Aufnahme blockiert.
 
 ## Bedienung
 
@@ -119,7 +119,7 @@ Alles läuft über das Menubar-Icon (Wellenform):
 - **Meeting aufnehmen / beenden**: siehe oben.
 - **Hotkey ändern…**: öffnet ein Fenster mit der aktuellen Belegung als Tastenkappen. Einzelner Modifier (z. B. rechte ⌥), Kombination (z. B. ⌥ Leertaste) oder eine Taste (z. B. F5). Esc, „Abbrechen“ oder der Schließen-Knopf lassen die Belegung unverändert, ⌘Q und ⌘W sind gesperrt.
 - **Modus**: Halten zum Sprechen oder Drücken für Start/Stopp.
-- **Sprache**: System (zeigt, welche Sprache das ist), Deutsch oder English.
+- **Sprache**: System, Deutsch oder English. „System“ nimmt die erste Sprache aus der Liste der bevorzugten Sprachen (Systemeinstellungen → Allgemein → Sprache & Region), für die es ein Spracherkennungsmodell gibt, und zeigt sie an, z. B. „System (Englisch)“. Die Region allein schaltet die Sprache nie um: Bei englischem macOS mit Region Deutschland steht zusätzlich „Region Deutschland: Deutsch verwenden“ im Menü. Ist für eine Sprache noch kein Modell installiert, steht „Modell nicht installiert“ dahinter; beim Auswählen lädt macOS es.
 - **Mikrofon**: Automatisch (eingebautes Mikrofon bevorzugt) oder ein festes Gerät. Ist das gewählte Gerät abgesteckt, steht es als „(nicht verbunden)“ in der Liste und aufgenommen wird mit dem automatisch gewählten Mikrofon. Virtuelle Geräte (Teams, Zoom, Aggregate) stehen in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten und die Wiedergabe leidet.
 - **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
 - **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
