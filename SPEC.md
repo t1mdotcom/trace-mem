@@ -14,7 +14,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - Menubar app (`NSStatusItem`), `LSUIElement=true`, ⊥ dock icon, ⊥ main window in v1.
 - Langs: de + en. Locale auto | setting.
 - Out of scope: diarization, custom vocab UI, App Store, Windows/Linux. Notarization ? later (needs Developer ID; swap signing identity only).
-- Distribution: GitHub Releases + Homebrew cask. Repo public since 2026-09-11 → ⊥ secrets in tree/history. Release build local (GH runners lack Xcode 27). CI ? when runner image ships Xcode 27.
+- Distribution: GitHub Releases + Homebrew cask. Repo public since 2026-09-11 → ⊥ secrets in tree/history. Release build local (signing identity + tap push). CI: GH Actions runner label `xcode-27` (macOS 27, Xcode 27.x, GA 2026-10-15) → build + unit tests only.
 - Deps: Apple frameworks only (AppKit, Speech, AVFoundation, CoreAudio, FoundationModels). ⊥ SPM deps unless §T says.
 
 ## §I Interfaces
@@ -25,6 +25,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - cleanup apple: `LanguageModelSession(instructions: prompt).respond(to: raw).content`; `SystemLanguageModel.default.isAvailable` false → V2 fallback + status reason.
 - cleanup cmd (claude): `claude -p --model haiku --output-format text <prompt>` w/ raw on stdin → stdout text
 - cleanup cmd (codex): `codex exec --skip-git-repo-check --ephemeral --sandbox read-only --color never --ignore-user-config --disable <shell_tool, unified_exec, code_mode_host, apps, plugins, browser_use, in_app_browser, computer_use, view_image, image_generation, hooks, goals> [--model m] "<prompt> + data boundary"`, raw on stdin (codex appends `<stdin>` block; ⊥ argv) → stdout text (verified codex-cli 0.177.4: shell/exec tools gone, code mode fails closed). Residual risk: transcript (meeting "Andere" = foreign speech) may carry prompt injection; codex still lists collaboration tools (sub-agent spawn, same config, fails under `--ephemeral`) → worst case manipulated text|summary, ⊥ file read|cmd observed. Prompt says text = data only.
+- cleanup cmd (codex) limits: `--ignore-user-config` drops whole `config.toml` (model, provider, profile, auth method) → `settings.model` nil = codex default model (2026-12-15: `gpt-6.2-sol`, provider openai); set → passed as `--model`. Custom provider | profile from config ⊥ used → codex talks to openai w/ login from `auth.json`; ⊥ such login → exit ≠ 0 → V2 raw text + status line reason. `--disable` names tied to codex-cli 0.177.4: renamed | removed flag → "Unknown feature flag", exit 1 → V2 raw text (status line "Korrektur übersprungen") ∴ codex update can silently turn cleanup into raw text; new tool feature ⊥ in list → not disabled. After codex update: `TRACE_MEM_CLI_TESTS=1 swift test --filter codexProvider` (real CLI, expects cleaned text) + compare `codex features list` w/ `Cleanup.codexDisabledFeatures`.
 - cleanup prompt: remove fillers (ähm, also, halt) · fix punctuation · apply spoken cmds ("neuer Absatz"→`\n\n`, "Komma"→`,`, "Punkt"→`.`) · keep language · output text only.
 - cleanup prompt (vocab): terms non-empty → append rule "Fachbegriffe exakt so schreiben; ähnlich klingende Wörter/Wortgruppen durch Begriff ersetzen" + term list.
 - vocabulary: `~/Library/Application Support/trace-mem/vocabulary.txt`, UTF-8, 1 term/line, `#` comment, optional `Term: variant1, variant2` (known misrecognitions). Read per dictation (edits live, ⊥ restart). Missing file → empty. Menu "Wörterbuch bearbeiten…" → create from template if missing → open in default editor.
@@ -39,6 +40,8 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - release: `scripts/release.sh <semver>` → `swift test` · release bundle w/ `VERSION` in plist · `build/trace-mem-<v>.zip` (ditto) · tag `v<v>` · `gh release create` w/ notes · bump `packaging/trace-mem.rb` (version, sha256) · push cask to tap repo `t1mdotcom/homebrew-tap` (`Casks/trace-mem.rb`).
 - install: `brew install --cask t1mdotcom/tap/trace-mem`. Not notarized → caveats: Settings → Privacy & Security → "Open Anyway" | `xattr -dr com.apple.quarantine` | `brew install --no-quarantine`. ⊥ right-click open (dead since macOS 15). Cask `depends_on macos: :golden_gate` (= macOS 27, symbol form = minimum; string form `">= :x"` deprecated).
 - Info.plist keys ! `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`, `LSUIElement`, `NSAudioCaptureUsageDescription` (P2).
+- controller: `AppController` (AppKit-free) owns flow + state: `status: AppStatus`, `settings` (save via env), `HotkeyMatcher`, dictation/meeting/capture flows. Ports (protocols, `@MainActor`): `DictationEngine` (`Dictation`) · `MeetingRecorder` (`MeetingSession`) · `RecordingIndicator` (`IndicatorPanel`) · `HotkeyEventSource` (`HotkeyTap`, raw events → `onEvent`) · `HotkeyCaptureUI` (`HotkeyCapturePanel`) · `AppEnvironment` (`SystemEnvironment`: locale, vocabulary, cleanup, paste, open, settings save, log). `AppDelegate` = build menu, render on `onChange`, forward menu actions. `settle()` awaits running flows (tests).
+- ci: `.github/workflows/ci.yml`, `runs-on: xcode-27`, on push `main` | pull_request → `swift build` · `swift test`. ⊥ bundle, sign, release, opt-in CLI tests.
 
 ## §V Invariants
 
@@ -67,6 +70,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V23: meeting file ⊥ overwrites existing file (unique name + exclusive create).
 - V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
 - V25: log (file + unified) ⊥ transcript | dictation text. CLI stderr → only lines starting like error (`error:`, `error `, `fatal`) & ⊥ verbatim in sent text, else exit code only (allow list, ⊥ echo filter). Segments → speaker, time, char count. Log file bounded (rotation).
+- V26: flow + state logic (dictation start/stop/cancel, meeting start/stop, `AppStatus` changes, hotkey matcher ↔ app state, capture window lifecycle, settings save errors) ! in `AppController`; controller ⊥ import AppKit/Speech/AVFoundation, reaches hardware/UI/files only via ports ∴ ∀ flow + regression (B4, B6, B7) has controller test w/ fakes. Controller tests ⊥ touch mic, tap, pasteboard, windows, user files.
 
 ## §T Tasks
 
@@ -98,6 +102,8 @@ T22|x|Codex provider: drop removed `--quiet`, add `--skip-git-repo-check` (cwd `
 T23|x|Data loss: unique meeting filename + `.withoutOverwriting`, settings per-field decode + `Loaded.warning` + `.broken` backup, save errors in status line; tests|I.settings,I.meeting out,V9,V23,V24
 T24|x|Log: meeting segments w/o text, CLI error summary w/o echoed input, rotation at 1 MB → `.1`; tests|I.log,V1,V25
 T26|x|Menu polish: grouped order, meeting item on top, "System (<Sprache>)", mic "(nicht verbunden)" + "Virtuelle Geräte" section (`inputDeviceName?`), neutral Systemaudio link, Meetings-Ordner/Log öffnen, version, "Textkorrektur" wording; test mic entries|I.menubar,I.settings,V4,V15
+T27|x|Extract flow logic from `AppDelegate` → `AppController` + ports, `HotkeyTap` raw events only, `SystemEnvironment`; controller tests w/ fakes: start→text→paste, cleanup fallback, short press, cancel, error → ready (B4), meeting ⇄ dictation, toggle after rejected start (B6), capture close/capture/reopen (B7), settings save error|I.controller,V5,V11,V17,V18,V19,V20,V21,V22,V24,V26
+T28|x|CI workflow on GH `xcode-27` runner: checkout (pinned SHA), toolchain versions, `swift build`, `swift test`; push main + PRs|I.ci,§C
 
 ## §B Bugs
 

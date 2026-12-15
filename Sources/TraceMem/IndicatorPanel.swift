@@ -2,7 +2,7 @@ import AppKit
 
 /// Floating, non-activating pill at bottom-center: mic level + partial transcript.
 @MainActor
-final class IndicatorPanel {
+final class IndicatorPanel: RecordingIndicator {
     private let panel: NSPanel
     private let levelBar = NSProgressIndicator()
     private let label = NSTextField(labelWithString: "")

@@ -71,6 +71,8 @@ scripts/bundle.sh release # nur bauen und signieren
 swift test                # Unit-Tests
 ```
 
+GitHub Actions baut und testet jeden Pull Request und jeden Push auf `main` auf dem Runner `xcode-27` (`.github/workflows/ci.yml`). Bundle, Signatur und Release bleiben lokal.
+
 Das Projekt ist ein reines SwiftPM-Paket. `Package.swift` lässt sich direkt in Xcode öffnen, ein `.xcodeproj` gibt es absichtlich nicht.
 
 ### Code-Signatur und Berechtigungen
@@ -163,11 +165,13 @@ Clintview: Clinvef, Klint wju
 ```
 Sources/TraceMem/
   main.swift              NSApplication ohne Dock-Icon (LSUIElement)
-  AppDelegate.swift       Menubar, Zustandsautomat, Pipeline hotkey → dictation → inject
+  AppDelegate.swift       Menubar-Menü aufbauen, Status rendern, Menüaktionen an den AppController
+  AppController.swift     Ablauf und Zustand ohne UI: Diktat, Meeting, Status, Hotkey-Matcher, Hotkey-Fenster; Ports als Protokolle
+  SystemEnvironment.swift echte Seiteneffekte für den Controller: Wörterbuch, Cleanup, Einfügen, Settings speichern, Log
   Permissions.swift       Mikrofon + Bedienungshilfen prüfen/anfordern, Settings-Links
   Settings.swift          Codable-Settings, JSON-Persistenz
   HotkeyMatcher.swift     reine Zustandsmaschine: Event → start/stop/none, testbar
-  HotkeyTap.swift         CGEvent-Tap, ruft Matcher, re-enabled sich bei Timeout
+  HotkeyTap.swift         CGEvent-Tap, reicht Tastenevents weiter, re-enabled sich bei Timeout
   HotkeyCapture.swift     Zustandsmaschine für "Taste drücken", Anzeigenamen
   HotkeyCapturePanel.swift Fenster für die Hotkey-Aufnahme (lokaler NSEvent-Monitor)
   Dictation.swift         Mikrofon → SpeechAnalyzer → Text, Asset-Download
@@ -180,7 +184,7 @@ Sources/TraceMem/
   MeetingSession.swift    Mikrofon + System-Tap → zwei Transcriber → TranscriptWriter
   TranscriptWriter.swift  chronologisches, inkrementelles Markdown
   Diag.swift              Log nach ~/Library/Logs/trace-mem.log und Unified Logging
-Tests/TraceMemTests/      Matcher, Capture, Settings, Pasteboard, Cleanup, Vocabulary, TranscriptWriter, Buffer-Copy
+Tests/TraceMemTests/      Controller-Abläufe mit Fakes, Matcher, Capture, Settings, Pasteboard, Cleanup, Vocabulary, TranscriptWriter, Buffer-Copy
 Resources/Info.plist      Bundle-ID dev.theinemann.trace-mem, Usage-Descriptions
 Resources/AppIcon.icns    App-Icon, erzeugt von scripts/make-icon.swift
 scripts/bundle.sh         swift build → .app → codesign

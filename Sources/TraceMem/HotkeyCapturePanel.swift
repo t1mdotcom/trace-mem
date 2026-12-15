@@ -3,7 +3,7 @@ import AppKit
 /// Key window "Hotkey ändern". Uses a local NSEvent monitor, so it works without Accessibility.
 /// V22: every way out (key captured, Esc, Abbrechen, close button) removes the monitor and reports exactly once.
 @MainActor
-final class HotkeyCapturePanel: NSObject, NSWindowDelegate {
+final class HotkeyCapturePanel: NSObject, NSWindowDelegate, HotkeyCaptureUI {
     private(set) var window: NSPanel?
     private var monitor: Any?
     private var capture = HotkeyCapture()

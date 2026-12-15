@@ -5,7 +5,7 @@ import os
 
 /// Mic ("Ich") + system audio ("Andere") → two SpeechTranscribers → one chronological Markdown file.
 @MainActor
-final class MeetingSession {
+final class MeetingSession: MeetingRecorder {
     private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "meeting")
 
     private(set) var isRunning = false
@@ -25,11 +25,11 @@ final class MeetingSession {
     private var pumpTasks: [Task<Void, Never>] = []   // never awaited: input sequences don't end on cancel
     private var resultTasks: [Task<Void, Never>] = [] // end when analyzers finish
 
-    func start(locale: Locale, inputDeviceUID: String?, output: URL? = nil) async throws {
+    func start(locale: Locale, inputDeviceUID: String?) async throws {
         guard !isRunning else { return } // V11
         Diag.log("meeting start")
         started = Date()
-        let url = output ?? TranscriptWriter.defaultURL(for: started)
+        let url = TranscriptWriter.defaultURL(for: started)
         writer = try TranscriptWriter(url: url, started: started)
         fileURL = url
         do {

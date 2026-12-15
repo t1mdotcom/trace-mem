@@ -5,7 +5,7 @@ import os
 
 /// One push-to-talk session: mic → SpeechAnalyzer → text. On-device only (V1).
 @MainActor
-final class Dictation {
+final class Dictation: DictationEngine {
     private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "dictation")
 
     enum State { case idle, preparing, recording, finalizing }

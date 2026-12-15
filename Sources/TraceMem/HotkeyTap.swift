@@ -3,21 +3,16 @@ import Foundation
 import os
 
 /// Global CGEvent tap. Requires Accessibility. V8: re-enables itself when the system disables it.
+/// Forwards every key event to `onEvent`; matching lives in `AppController` (V26).
 @MainActor
-final class HotkeyTap {
+final class HotkeyTap: HotkeyEventSource {
     private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "hotkey")
 
-    var matcher: HotkeyMatcher
-    var onStart: () -> Void = {}
-    var onStop: () -> Void = {}
-    var onCancel: () -> Void = {}
-    /// App's real recording state; toggle mode decides start/stop from it (V21).
-    var isRecording: () -> Bool = { false }
+    /// Returns true to swallow the event (V13).
+    var onEvent: (HotkeyEvent) -> Bool = { _ in false }
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-
-    init(binding: HotkeyBinding) { matcher = HotkeyMatcher(binding: binding) }
 
     var isActive: Bool { tap != nil }
 
@@ -46,7 +41,6 @@ final class HotkeyTap {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         tap = nil; source = nil
-        matcher.reset() // key-up events are missed while stopped
     }
 
     fileprivate func handle(type: CGEventType, keyCode: UInt16, flags: UInt64, autorepeat: Bool) -> Bool {
@@ -55,14 +49,7 @@ final class HotkeyTap {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return false
         }
-        let r = matcher.handle(type: type, keyCode: keyCode, flags: flags, autorepeat: autorepeat, isRecording: isRecording())
-        switch r.action {
-        case .start: onStart()
-        case .stop: onStop()
-        case .cancel: onCancel()
-        case .none: break
-        }
-        return r.consume
+        return onEvent(HotkeyEvent(type: type, keyCode: keyCode, flags: flags, autorepeat: autorepeat))
     }
 }
 

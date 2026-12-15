@@ -115,19 +115,25 @@ enum Cleanup {
             let args = ["-p", "--output-format", "text", "--model", settings.model ?? "haiku", instructions]
             return try await shell("claude", args, stdin: raw)
         case .codex:
-            // cwd of a GUI app is `/` (not a trusted git repo); no session files, no user config (MCP, hooks,
-            // plugins); every tool that runs commands or reads files off (prompt injection from meeting audio).
-            var args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never",
-                        "--ignore-user-config"]
-            for f in codexDisabledFeatures { args += ["--disable", f] }
-            if let m = settings.model { args += ["--model", m] }
-            // text on stdin: codex appends it as a `<stdin>` block (data, not argv → ⊥ visible in `ps`)
-            args.append(instructions + "\n" + dataBoundary)
-            return try await shell("codex", args, stdin: raw)
+            return try await shell("codex", codexArguments(instructions: instructions, model: settings.model), stdin: raw)
         }
     }
 
-    /// codex-cli 0.177.4 feature flags for shell, code, file, browser, app and plugin tools.
+    /// cwd of a GUI app is `/` (not a trusted git repo); no session files, no user config (MCP, hooks, plugins, but
+    /// also model, provider, profile) → `model` nil = codex default model; every tool that runs commands or reads
+    /// files off (prompt injection from meeting audio). Text goes on stdin: codex appends it as a `<stdin>` block
+    /// (data, not argv → ⊥ visible in `ps`).
+    static func codexArguments(instructions: String, model: String?) -> [String] {
+        var args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never",
+                    "--ignore-user-config"]
+        for f in codexDisabledFeatures { args += ["--disable", f] }
+        if let model { args += ["--model", model] }
+        args.append(instructions + "\n" + dataBoundary)
+        return args
+    }
+
+    /// codex-cli 0.177.4 feature flags for shell, code, file, browser, app and plugin tools. A codex update that
+    /// renames one makes `codex exec` fail → cleanup falls back to raw text; `TRACE_MEM_CLI_TESTS=1 swift test` catches it.
     static let codexDisabledFeatures = ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "browser_use",
                                         "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals"]
 
