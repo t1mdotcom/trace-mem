@@ -22,7 +22,7 @@ Kein `.xcodeproj` anlegen. `Package.swift` ist Xcode-fähig.
 - Reine Logik (Matcher, Capture, Settings, Pasteboard-Snapshot) bleibt AppKit-frei und bekommt einen Test in `Tests/TraceMemTests/`. Hardware-nahes (Tap, Mikrofon, Panel) wird manuell getestet.
 - Keine neuen SPM-Dependencies ohne Eintrag in `SPEC.md §C`.
 - Audio verlässt nie das Gerät (V1). Nur Text darf an `claude`/`codex` CLI gehen.
-- Bei Fehlern: Grund in `lastError` setzen und `state = .blocked`, damit er in der Menü-Statuszeile steht (V4). Kein stilles Fehlschlagen.
+- Bei Fehlern: `status.fail(grund)` bzw. `status.notice` setzen, damit der Grund in der Menü-Statuszeile steht (V4). Blockiert wird nur bei fehlender Berechtigung oder fehlendem Sprachmodell (`status.setBlocker`, V19); ein einzelner Fehler sperrt den Hotkey nie. Kein stilles Fehlschlagen.
 - Deutsch für Nutzertexte in der UI, Englisch für Code, Kommentare und Commit-Subjects. Commit-Body deutsch.
 
 ## Signatur und TCC

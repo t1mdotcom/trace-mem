@@ -2,31 +2,12 @@ import AppKit
 import os
 import notify
 
-enum AppState: String {
-    case idle = "Bereit"
-    case recording = "Aufnahme…"
-    case transcribing = "Transkribiere…"
-    case cleanup = "Cleanup…"
-    case meeting = "Meeting läuft…"
-    case blocked = "Blockiert"
-
-    var symbol: String {
-        switch self {
-        case .idle: "waveform"
-        case .recording: "waveform.circle.fill"
-        case .transcribing, .cleanup: "ellipsis.circle"
-        case .meeting: "record.circle.fill"
-        case .blocked: "exclamationmark.triangle"
-        }
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let log = Logger(subsystem: "dev.theinemann.trace-mem", category: "app")
 
     private var statusItem: NSStatusItem!
-    private let statusLine = NSMenuItem(title: AppState.idle.rawValue, action: nil, keyEquivalent: "")
+    private let statusLine = NSMenuItem(title: AppStatus().title, action: nil, keyEquivalent: "")
     private var permissionItems: [Permission: NSMenuItem] = [:]
     var settings = Settings.load() {
         didSet { try? settings.save(); hotkey.matcher = HotkeyMatcher(binding: settings.hotkey) }
@@ -44,12 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let localeMenu = NSMenu()
     private let meeting = MeetingSession()
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
-    private var lastError: String?
+    private var assetGeneration = 0
+    private var assetsInstalling = false
 
-    var state: AppState = .idle {
+    private var status = AppStatus() {
         didSet {
-            statusLine.title = lastError.map { "\(state.rawValue) – \($0)" } ?? state.rawValue
-            statusItem.button?.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.rawValue)
+            statusLine.title = status.title
+            statusItem?.button?.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: status.title)
         }
     }
 
@@ -123,10 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         dictation.onUpdate = { [unowned self] text in indicator.update(text: text) }
         dictation.onAssetProgress = { [unowned self] p in
-            lastError = p < 1 ? "Sprachmodell lädt \(Int(p * 100))%" : nil
-            state = p < 1 ? .blocked : .idle
+            if p < 1 { status.setBlocker(.model, "Sprachmodell lädt \(Int(p * 100))%") }
         }
-        meeting.onWarning = { [unowned self] msg in lastError = msg; state = state } // nil clears; assignment refreshes the status line
+        meeting.onWarning = { [unowned self] msg in status.notice = msg } // nil clears
         hotkey.onStart = { [unowned self] in startRecording() }
         hotkey.onStop = { [unowned self] in stopRecording() }
         refreshPermissions()
@@ -134,23 +115,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Debug/automation hook: `notifyutil -p dev.theinemann.trace-mem.meeting` toggles meeting mode.
         var token: Int32 = 0
         notify_register_dispatch("dev.theinemann.trace-mem.meeting", &token, .main) { [unowned self] _ in
-            Diag.log("notify: toggle meeting (state \(state.rawValue), running \(meeting.isRunning))")
+            Diag.log("notify: toggle meeting (state \(status.title), running \(meeting.isRunning))")
             toggleMeeting()
         }
         Diag.log("launched")
 
+        installAssets()
+    }
+
+    /// V6: install the speech model for the current locale; blocks dictation until done or failed.
+    private func installAssets() {
+        assetGeneration += 1
+        let generation = assetGeneration
+        assetsInstalling = true
         Task { [unowned self] in
+            var reason: String?
             do { try await dictation.ensureAssets(locale: await Dictation.resolveLocale(settings.locale)) }
-            catch { fail("Sprachmodell: \(error.localizedDescription)") }
+            catch {
+                Diag.error("speech model: \(error)")
+                reason = "Sprachmodell: \(error.localizedDescription)"
+            }
+            guard generation == assetGeneration else { return } // superseded by a locale change
+            assetsInstalling = false
+            status.setBlocker(.model, reason)
         }
     }
 
     // MARK: pipeline (T9): hold → record → release → finalize → inject
 
     private func startRecording() {
-        guard state == .idle, startTask == nil else { return } // V11
-        lastError = nil
-        state = .recording
+        guard status.canStart, startTask == nil else { // V11
+            // V19: a failed model install is retried by the next press instead of blocking until restart.
+            if status.phase == .idle, status.blockers[.model] != nil, !assetsInstalling { installAssets() }
+            return
+        }
+        status.notice = nil
+        status.phase = .recording
         indicator.show(status: "…", level: { [unowned self] in dictation.level })
         startTask = Task { [unowned self] in
             do { try await dictation.start(locale: await Dictation.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID) }
@@ -159,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func stopRecording() {
-        guard state == .recording else { return }
-        state = .transcribing
+        guard status.phase == .recording else { return }
+        status.phase = .transcribing
         Task { [unowned self] in
             await startTask?.value // short press: wait until start finished (V5)
             startTask = nil
@@ -169,15 +169,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let vocabulary = loadVocabulary()
                 var text = vocabulary.apply(to: raw) // V17: before cleanup, so the V2 fallback is corrected too
                 if !text.isEmpty, settings.provider != .none {
-                    state = .cleanup
+                    status.phase = .cleanup
                     indicator.update(text: "Cleanup…")
                     let r = await Cleanup.run(text, terms: vocabulary.terms, settings: settings)
                     text = r.text
-                    if let f = r.failure { lastError = "Cleanup übersprungen: \(f.description)" }
+                    if let f = r.failure { status.notice = "Cleanup übersprungen: \(f.description)" }
                 }
                 indicator.hide()
                 if !text.isEmpty { await Injector.paste(text) }
-                if state == .transcribing || state == .cleanup { state = .idle }
+                if status.phase == .transcribing || status.phase == .cleanup { status.phase = .idle }
             } catch {
                 indicator.hide()
                 fail("Transkription: \(error.localizedDescription)")
@@ -185,10 +185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// V19: report and return to idle; the next hotkey press starts again.
     private func fail(_ message: String) {
         Diag.error("\(message)")
-        lastError = message
-        state = .blocked
+        status.fail(message)
     }
 
     // MARK: vocabulary (T19)
@@ -198,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do { return try Vocabulary.load() }
         catch {
             Diag.error("vocabulary: \(error)")
-            lastError = "Wörterbuch: \(error.localizedDescription)"
+            status.notice = "Wörterbuch: \(error.localizedDescription)"
             return Vocabulary()
         }
     }
@@ -209,8 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do { try Vocabulary.template.write(to: url, atomically: true, encoding: .utf8) }
             catch {
                 Diag.error("vocabulary template: \(error)")
-                lastError = "Wörterbuch: \(error.localizedDescription)"
-                let current = state; state = current // didSet refreshes the status line; ⊥ blocked (V18)
+                status.notice = "Wörterbuch: \(error.localizedDescription)" // ⊥ blocked (V18)
                 return
             }
         }
@@ -250,16 +249,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 do {
                     let url = try await meeting.stop(settings: settings)
                     NSWorkspace.shared.open(url)
-                    lastError = nil
-                    state = .idle
+                    status.notice = nil
+                    status.phase = .idle
                 } catch { fail("Meeting: \(error.localizedDescription)") }
                 meetingItem.title = "Meeting aufnehmen"
                 meetingItem.isEnabled = true
             }
         } else {
-            guard state == .idle else { return } // V11
-            lastError = nil
-            state = .meeting
+            guard status.canStart else { return } // V11
+            status.notice = nil
+            status.phase = .meeting
             meetingItem.title = "Meeting beenden"
             Task { [unowned self] in
                 do { try await meeting.start(locale: await Dictation.resolveLocale(settings.locale), inputDeviceUID: settings.inputDeviceUID) }
@@ -280,10 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func pickLocale(_ sender: NSMenuItem) {
         settings.locale = sender.representedObject as? String
         refreshLocaleItems()
-        Task { [unowned self] in
-            do { try await dictation.ensureAssets(locale: await Dictation.resolveLocale(settings.locale)) }
-            catch { fail("Sprachmodell: \(error.localizedDescription)") }
-        }
+        installAssets()
     }
 
     // MARK: microphone (V15)
@@ -347,8 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.state = ok ? .on : .off
             item.title = ok ? p.title : "\(p.title) – fehlt, klicken zum Erteilen"
         }
-        if !Permission.allGranted { lastError = "Berechtigung fehlt"; state = .blocked }
-        else if state == .blocked, lastError == "Berechtigung fehlt" { lastError = nil; state = .idle }
+        status.setBlocker(.permission, Permission.allGranted ? nil : "Berechtigung fehlt")
         if Permission.accessibility.granted == true, !hotkey.isActive { hotkey.start() }
     }
 

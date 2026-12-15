@@ -59,6 +59,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V13: hotkey event consumed (⊥ passed to focused app) only when binding matched. All other events pass through untouched.
 - V17: dictation raw → vocab correction before cleanup ∴ V2 fallback & provider `none` still corrected. ⊥ matching window → text unchanged.
 - V18: vocabulary file unreadable (≠ missing) → status line reason, dictation continues uncorrected. ⊥ blocked, ⊥ silent.
+- V19: started action fails (aufnahme, transkription, meeting, cleanup) → reason in status line + icon, phase → idle, next hotkey press | meeting start works. Only blockers stop start: missing permission (V4) | STT model not installed (V6). Failed model install → retried on next hotkey press.
 
 ## §T Tasks
 
@@ -83,10 +84,12 @@ T17|x|Release: `scripts/release.sh`, `VERSION` env in bundle.sh, `packaging/trac
 T18|x|Tap repo `t1mdotcom/homebrew-tap` public w/ `Casks/trace-mem.rb`; first release v0.1.0; verify `brew install --cask`|I.install
 T16|x|P2: incremental Markdown writer to `~/Documents/trace-mem/`, frontmatter, ? summary via cleanup provider|I.meeting out,V9
 T19|x|Vocabulary: parse `vocabulary.txt`, matcher, apply to raw before cleanup, terms → cleanup prompt, menu "Wörterbuch bearbeiten…", tests|I.vocabulary,I.vocab match,I.cleanup prompt (vocab),V2,V17,V18
+T20|x|Status model `AppStatus` (phase, notice, blockers permission/model) replaces `.blocked`-on-error; model install retry on hotkey; tests|V4,V6,V11,V19
 
 ## §B Bugs
 
 id|date|cause|fix
+B4|2026-12-15|`fail()` set `.blocked`, `startRecording` needs `.idle`, only asset download \| meeting stop \| permission fix reset it → 1 error (mic hang, STT error) killed hotkey + meeting start until restart|V19
 B3|2026-10-05|`run.sh` captured full `bundle.sh` stdout (incl. `swift build` log) as app path → `open` fails "does not exist"|I.cmd
 B2|2026-09-04|`AVAudioPCMBuffer` `mDataByteSize` = 0 until `frameLength` set → memcpy of 0 bytes → tap delivered silence, misdiagnosed as TCC denial|V16
 B1|2026-09-04|`AVCaptureDevice.default(for: .audio)` picks AirPods mic → BT switches A2DP→HFP, playback quality drops|V15
