@@ -13,10 +13,21 @@ import Testing
     #expect(old.contains("line 8") && !old.contains("line 0"))
 }
 
-/// V25: CLI failures are logged without the dictated text the CLI echoed on stderr.
-@Test func cliErrorSummarySkipsEchoedInput() {
-    let sent = "Du korrigierst diktierten Text.\n\nText:\ngeheimer Satz aus dem Diktat"
-    let stderr = "OpenAI Codex\nuser\nDu korrigierst diktierten Text.\nText:\ngeheimer Satz aus dem Diktat\nERROR: stream disconnected\n"
+/// V25: CLI failures are logged without the dictated text the CLI echoed on stderr, even when the echo is
+/// prefixed, quoted or escaped (allow list: only lines that look like an error message).
+@Test func cliErrorSummaryPassesOnlyErrorLines() {
+    let sent = "geheimer Satz aus dem Diktat\nzweite Zeile"
+    let stderr = """
+    OpenAI Codex
+    user: geheimer Satz aus dem Diktat
+    > zweite Zeile
+    {"text":"geheimer Satz aus dem Diktat\\nzweite Zeile"}
+    <stdin>
+    ERROR: stream disconnected
+    """
     #expect(Cleanup.errorSummary(stderr: stderr, sent: sent) == "ERROR: stream disconnected")
-    #expect(Cleanup.errorSummary(stderr: "user\ngeheimer Satz aus dem Diktat\n", sent: sent) == "user")
+    // only echoes → no reason at all, the caller reports the exit code
+    #expect(Cleanup.errorSummary(stderr: "user: geheimer Satz aus dem Diktat\n> zweite Zeile\n", sent: sent) == nil)
+    // dictated text that itself starts like an error and is echoed verbatim stays out
+    #expect(Cleanup.errorSummary(stderr: "error: das Diktat\n", sent: "error: das Diktat") == nil)
 }

@@ -66,7 +66,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - V22: hotkey capture panel ends any way (captured, Esc, Abbrechen, close button) → local key monitor removed + callback exactly once ∴ global hotkey re-enabled. ⊥ stray capture after close.
 - V23: meeting file ⊥ overwrites existing file (unique name + exclusive create).
 - V24: settings load ⊥ writes. Missing | invalid field → that field default, rest kept. Unparseable file → defaults + status line reason + copied to `settings.json.broken` before first save. Save fail → status line reason. ⊥ `try?` on save.
-- V25: log (file + unified) ⊥ transcript | dictation text, ⊥ CLI stderr lines echoing sent text. Segments → speaker, time, char count. Log file bounded (rotation).
+- V25: log (file + unified) ⊥ transcript | dictation text. CLI stderr → only lines starting like error (`error:`, `error `, `fatal`) & ⊥ verbatim in sent text, else exit code only (allow list, ⊥ echo filter). Segments → speaker, time, char count. Log file bounded (rotation).
 
 ## §T Tasks
 
