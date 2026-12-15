@@ -14,7 +14,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - Menubar app (`NSStatusItem`), `LSUIElement=true`, ⊥ dock icon, ⊥ main window in v1.
 - Langs: de + en. Locale auto | setting.
 - Out of scope: diarization, custom vocab UI, App Store, Windows/Linux. Notarization ? later (needs Developer ID; swap signing identity only).
-- Distribution: GitHub Releases + Homebrew cask. Repo public since 2026-09-11 → ⊥ secrets in tree/history. Release build local (GH runners lack Xcode 27). CI ? when runner image ships Xcode 27.
+- Distribution: GitHub Releases + Homebrew cask. Repo public since 2026-09-11 → ⊥ secrets in tree/history. Release build local (signing identity + tap push). CI: GH Actions runner label `xcode-27` (macOS 27, Xcode 27.x, GA 2026-10-15) → build + unit tests only.
 - Deps: Apple frameworks only (AppKit, Speech, AVFoundation, CoreAudio, FoundationModels). ⊥ SPM deps unless §T says.
 
 ## §I Interfaces
@@ -41,6 +41,7 @@ macOS-native voice input à la Wispr Flow. Hold hotkey → speak → text lands 
 - install: `brew install --cask t1mdotcom/tap/trace-mem`. Not notarized → caveats: Settings → Privacy & Security → "Open Anyway" | `xattr -dr com.apple.quarantine` | `brew install --no-quarantine`. ⊥ right-click open (dead since macOS 15). Cask `depends_on macos: :golden_gate` (= macOS 27, symbol form = minimum; string form `">= :x"` deprecated).
 - Info.plist keys ! `NSMicrophoneUsageDescription`, `NSSpeechRecognitionUsageDescription`, `LSUIElement`, `NSAudioCaptureUsageDescription` (P2).
 - controller: `AppController` (AppKit-free) owns flow + state: `status: AppStatus`, `settings` (save via env), `HotkeyMatcher`, dictation/meeting/capture flows. Ports (protocols, `@MainActor`): `DictationEngine` (`Dictation`) · `MeetingRecorder` (`MeetingSession`) · `RecordingIndicator` (`IndicatorPanel`) · `HotkeyEventSource` (`HotkeyTap`, raw events → `onEvent`) · `HotkeyCaptureUI` (`HotkeyCapturePanel`) · `AppEnvironment` (`SystemEnvironment`: locale, vocabulary, cleanup, paste, open, settings save, log). `AppDelegate` = build menu, render on `onChange`, forward menu actions. `settle()` awaits running flows (tests).
+- ci: `.github/workflows/ci.yml`, `runs-on: xcode-27`, on push `main` | pull_request → `swift build` · `swift test`. ⊥ bundle, sign, release, opt-in CLI tests.
 
 ## §V Invariants
 
@@ -102,6 +103,7 @@ T23|x|Data loss: unique meeting filename + `.withoutOverwriting`, settings per-f
 T24|x|Log: meeting segments w/o text, CLI error summary w/o echoed input, rotation at 1 MB → `.1`; tests|I.log,V1,V25
 T26|x|Menu polish: grouped order, meeting item on top, "System (<Sprache>)", mic "(nicht verbunden)" + "Virtuelle Geräte" section (`inputDeviceName?`), neutral Systemaudio link, Meetings-Ordner/Log öffnen, version, "Textkorrektur" wording; test mic entries|I.menubar,I.settings,V4,V15
 T27|x|Extract flow logic from `AppDelegate` → `AppController` + ports, `HotkeyTap` raw events only, `SystemEnvironment`; controller tests w/ fakes: start→text→paste, cleanup fallback, short press, cancel, error → ready (B4), meeting ⇄ dictation, toggle after rejected start (B6), capture close/capture/reopen (B7), settings save error|I.controller,V5,V11,V17,V18,V19,V20,V21,V22,V24,V26
+T28|x|CI workflow on GH `xcode-27` runner: checkout (pinned SHA), toolchain versions, `swift build`, `swift test`; push main + PRs|I.ci,§C
 
 ## §B Bugs
 

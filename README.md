@@ -71,6 +71,8 @@ scripts/bundle.sh release # nur bauen und signieren
 swift test                # Unit-Tests
 ```
 
+GitHub Actions baut und testet jeden Pull Request und jeden Push auf `main` auf dem Runner `xcode-27` (`.github/workflows/ci.yml`). Bundle, Signatur und Release bleiben lokal.
+
 Das Projekt ist ein reines SwiftPM-Paket. `Package.swift` lässt sich direkt in Xcode öffnen, ein `.xcodeproj` gibt es absichtlich nicht.
 
 ### Code-Signatur und Berechtigungen
