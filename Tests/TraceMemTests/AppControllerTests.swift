@@ -483,6 +483,18 @@ private struct FakeError: LocalizedError {
     #expect(h.dictation.starts == 1)
 }
 
+/// Opening the status menu refreshes permissions; that must not re-enable the tap mid-capture (V22).
+@MainActor @Test func permissionRefreshDuringCaptureKeepsTapOff() async {
+    let h = await Harness()
+    h.controller.changeHotkey()
+    h.controller.permissionsChanged(allGranted: true, accessibilityGranted: true)
+    #expect(!h.tap.isActive)
+
+    h.capture.finish(nil)
+    #expect(h.tap.isActive)
+    #expect(h.tap.starts == 2) // launch, end of capture
+}
+
 @MainActor @Test func reopeningCaptureBringsWindowForward() async {
     let h = await Harness()
     h.controller.changeHotkey()

@@ -133,10 +133,11 @@ final class AppController {
         installAssets()
     }
 
-    /// Permission state from the system (V4). The tap needs Accessibility; it starts once that is granted.
+    /// Permission state from the system (V4). The tap needs Accessibility; it starts once that is granted, but not
+    /// while the capture window is open (V22: the capture callback restarts it).
     func permissionsChanged(allGranted: Bool, accessibilityGranted: Bool) {
         status.setBlocker(.permission, allGranted ? nil : "Berechtigung fehlt")
-        if accessibilityGranted, !hotkey.isActive { hotkey.start() }
+        if accessibilityGranted, !hotkey.isActive, !capture.isCapturing { hotkey.start() }
     }
 
     /// Transient problem from a menu action; shown in the status line, never blocks (V19).
