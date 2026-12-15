@@ -18,7 +18,19 @@ final class SystemEnvironment: AppEnvironment {
         return s
     }()
 
-    init(settingsUnreadable: Bool) { self.settingsUnreadable = settingsUnreadable }
+    /// Read at launch (no prompt) and after the prompt was answered.
+    private(set) var notificationPermission: NotificationPermission = .denied
+    private var notificationPromptShown = false
+    /// UNUserNotificationCenter raises an ObjC exception in a process without a bundle (harness, `swift run`).
+    private let canNotify = Bundle.main.bundleIdentifier != nil
+
+    init(settingsUnreadable: Bool) {
+        self.settingsUnreadable = settingsUnreadable
+        if canNotify {
+            notificationPermission = .undetermined
+            Task { await refreshNotificationPermission() }
+        }
+    }
 
     func resolveLocale(_ preferred: String?) async -> Locale { await Dictation.resolveLocale(preferred) }
 
@@ -48,24 +60,40 @@ final class SystemEnvironment: AppEnvironment {
         sound.play()
     }
 
-    /// Asks for permission the first time; a denied or failed request is logged, the HUD showed the reason anyway.
-    func notifyError(_ message: String) {
-        // UNUserNotificationCenter raises an ObjC exception in a process without a bundle (harness, `swift run`).
-        guard Bundle.main.bundleIdentifier != nil else { return }
+    private func refreshNotificationPermission() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        switch status {
+        case .notDetermined: notificationPermission = .undetermined
+        case .authorized, .provisional, .ephemeral: notificationPermission = .granted
+        default: notificationPermission = .denied
+        }
+    }
+
+    /// V30: the controller calls this when the user switches the option on; at most one prompt per launch.
+    func requestNotificationPermission() {
+        guard canNotify, !notificationPromptShown else { return }
+        notificationPromptShown = true
         Task {
-            let center = UNUserNotificationCenter.current()
             do {
-                guard try await center.requestAuthorization(options: [.alert]) else {
-                    Diag.log("notifications not allowed")
-                    return
-                }
-                let content = UNMutableNotificationContent()
-                content.title = "trace-mem"
-                content.body = message
-                try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+                Diag.log("notifications \(granted ? "allowed" : "not allowed")")
             } catch {
-                Diag.error("notification: \(error)")
+                Diag.error("notification permission: \(error)")
             }
+            await refreshNotificationPermission()
+        }
+    }
+
+    /// Only called with permission granted (V28); a failed delivery is logged, the HUD showed the reason anyway.
+    func notifyError(_ message: String) {
+        guard canNotify else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "trace-mem"
+        content.body = message
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        Task {
+            do { try await UNUserNotificationCenter.current().add(request) }
+            catch { Diag.error("notification: \(error)") }
         }
     }
 

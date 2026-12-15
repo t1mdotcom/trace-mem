@@ -66,10 +66,17 @@ enum SoundCue: Sendable { case start, stop }
     func open(_ url: URL)
     func save(_ settings: Settings) throws
     func play(_ cue: SoundCue)
-    /// System notification for a failed action (V28); only called when `Settings.errorNotifications` is on.
+    /// Error notifications permission as last known; `.undetermined` until the user answered the system prompt.
+    var notificationPermission: NotificationPermission { get }
+    /// Shows the system prompt if the user has not answered it yet (V30: only when the user switches the option on,
+    /// never at launch or during a failure).
+    func requestNotificationPermission()
+    /// System notification for a failed action (V28); only called when the option is on and permission granted.
     func notifyError(_ message: String)
     func logError(_ message: String)
 }
+
+enum NotificationPermission: Sendable { case undetermined, granted, denied }
 
 // MARK: controller
 
@@ -84,6 +91,9 @@ final class AppController {
         didSet {
             if oldValue.hotkey != settings.hotkey { matcher = HotkeyMatcher(binding: settings.hotkey) }
             persistSettings()
+            if !oldValue.errorNotifications, settings.errorNotifications, env.notificationPermission == .undetermined {
+                env.requestNotificationPermission() // V30: switched on in the menu, the one moment we ask
+            }
             onChange()
         }
     }
@@ -287,13 +297,13 @@ final class AppController {
         }
     }
 
-    /// V19: report and return to idle; the next hotkey press starts again. V28: also on the HUD and, if wanted,
-    /// as a notification, because the menu bar may be hidden.
+    /// V19: report and return to idle; the next hotkey press starts again. V28: also on the HUD and, if wanted and
+    /// allowed, as a notification, because the menu bar may be hidden. Never prompts for permission here (V30).
     private func fail(_ message: String) {
         env.logError(message)
         status.fail(message)
         indicator.show(.failed(message))
-        if settings.errorNotifications { env.notifyError(message) }
+        if settings.errorNotifications, env.notificationPermission == .granted { env.notifyError(message) }
     }
 
     /// V18: unreadable file → reason in the status line, dictation continues uncorrected.

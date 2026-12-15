@@ -134,6 +134,10 @@ private struct FakeError: LocalizedError {
     var saveError: Error?
     private(set) var played: [SoundCue] = []
     private(set) var notified: [String] = []
+    var notificationPermission: NotificationPermission = .undetermined
+    /// What the user answers when the system prompt appears.
+    var permissionAnswer: NotificationPermission = .granted
+    private(set) var permissionRequests = 0
     private(set) var pasted: [String] = []
     private(set) var opened: [URL] = []
     private(set) var saved: [Settings] = []
@@ -158,6 +162,10 @@ private struct FakeError: LocalizedError {
         saved.append(settings)
     }
     func play(_ cue: SoundCue) { played.append(cue) }
+    func requestNotificationPermission() {
+        permissionRequests += 1
+        notificationPermission = permissionAnswer
+    }
     func notifyError(_ message: String) { notified.append(message) }
     func logError(_ message: String) { errors.append(message) }
 }
@@ -297,7 +305,7 @@ private struct FakeError: LocalizedError {
     #expect(h.controller.status.phase == .idle)
     #expect(h.controller.status.title == "Bereit – Aufnahme: Mikrofon antwortet nicht")
     #expect(h.indicator.state == .failed("Aufnahme: Mikrofon antwortet nicht")) // V28: not only in the menu
-    #expect(h.env.notified == ["Aufnahme: Mikrofon antwortet nicht"])
+    #expect(h.env.notified.isEmpty && h.env.permissionRequests == 0) // V28: no prompt on top of a failure
     h.tap.releaseOption() // release after the failed start must not stop anything
     await h.controller.settle()
     #expect(h.dictation.stops == 0)
@@ -581,6 +589,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func failedTranscriptionShowsReasonOnHUD() async {
     let h = await Harness()
+    h.env.notificationPermission = .granted
     h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
     await h.dictate()
     #expect(h.indicator.states == [.listening, .transcribing, .failed("Transkription: Analyse abgebrochen")])
@@ -598,10 +607,60 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func notificationsCanBeTurnedOff() async {
     let h = await Harness { $0.errorNotifications = false }
+    h.env.notificationPermission = .granted
     h.dictation.startErrors = [FakeError("weg")]
     h.tap.pressOption()
     await h.controller.settle()
     #expect(h.indicator.state == .failed("Aufnahme: weg"))
+    #expect(h.env.notified.isEmpty)
+}
+
+/// V30: with the option on but permission never asked (e.g. set in settings.json), nothing prompts: not at launch,
+/// not with a failure, not after a paste or a meeting. The HUD alone shows the error.
+@MainActor @Test func notificationPermissionIsNeverAskedOutsideTheMenuSwitch() async {
+    let h = await Harness { $0.errorNotifications = true }
+    #expect(h.env.permissionRequests == 0) // not at launch
+
+    h.dictation.startErrors = [FakeError("weg")]
+    h.tap.pressOption()
+    await h.controller.settle()
+    h.tap.releaseOption()
+    await h.controller.settle()
+    #expect(h.indicator.state == .failed("Aufnahme: weg"))
+
+    h.dictation.stopResult = .success("hallo")
+    await h.dictate()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+
+    #expect(h.env.permissionRequests == 0)
+    #expect(h.env.notified.isEmpty)
+}
+
+@MainActor @Test func switchingNotificationsOnAsksOnceThenNotifies() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.controller.settings.errorNotifications = true // menu toggle
+    #expect(h.env.permissionRequests == 1)
+
+    h.dictation.stopResult = .failure(FakeError("Analyse abgebrochen"))
+    await h.dictate()
+    #expect(h.env.notified == ["Transkription: Analyse abgebrochen"])
+
+    h.controller.settings.errorNotifications = false
+    h.controller.settings.errorNotifications = true
+    #expect(h.env.permissionRequests == 1) // answered: never asked again
+}
+
+@MainActor @Test func deniedNotificationsLeaveErrorsOnHUD() async {
+    let h = await Harness { $0.errorNotifications = false }
+    h.env.permissionAnswer = .denied
+    h.controller.settings.errorNotifications = true
+
+    h.dictation.stopResult = .failure(FakeError("kaputt"))
+    await h.dictate()
+    #expect(h.indicator.state == .failed("Transkription: kaputt"))
     #expect(h.env.notified.isEmpty)
 }
 
