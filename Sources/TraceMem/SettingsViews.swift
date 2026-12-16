@@ -256,7 +256,7 @@ private struct CorrectionPane: View {
             } header: {
                 Text("Kurztest")
             } footer: {
-                Footnote("Schickt den Beispieltext durch Wörterbuch und Textkorrektur, ohne etwas einzufügen.")
+                Footnote("Schickt den Beispieltext durch Wörterbuch und Textkorrektur, ohne etwas einzufügen. Bei Claude und Codex gehen wie beim Diktat der Beispieltext und die Wörterbuch-Begriffe an die CLI, nie Audio.")
             }
         }
     }

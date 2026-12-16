@@ -122,19 +122,20 @@ Alles läuft über das Menubar-Icon (Wellenform):
 - **Letzte Diktate**: siehe oben.
 - **Sprache** und **Mikrofon**: schnelles Umschalten, dieselben Einträge wie im Einstellungsfenster (siehe dort).
 - Fehlt die Berechtigung für Mikrofon oder Bedienungshilfen, steht ein Eintrag „… fehlt – klicken zum Erteilen“ im Menü. Die Übersicht aller Berechtigungen ist im Einstellungsfenster.
+- **Log öffnen** direkt unter der Statuszeile, solange sie einen Fehlergrund nennt.
 - **Meetings-Ordner öffnen**, **Einstellungen…** (⌘,), **Beenden**.
 
 Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem Modifier-Hotkey eine weitere Taste gedrückt (z. B. ⌥L für „@“), bricht die Aufnahme ohne Einfügen ab und die Taste kommt normal an.
 
 ### Einstellungsfenster
 
-Ein normales macOS-Einstellungsfenster mit Symbolleiste. Es kommt nach vorn, ohne dass die App ein Dock-Icon bekommt, folgt hell/dunkel und der Akzentfarbe und ist mit VoiceOver bedienbar. Jede Änderung wird sofort gespeichert.
+Ein normales macOS-Einstellungsfenster mit Symbolleiste. Es kommt nach vorn, ohne dass die App ein Dock-Icon bekommt, folgt hell/dunkel und der Akzentfarbe und ist mit VoiceOver bedienbar. Jede Änderung wird sofort gespeichert. Beim Schließen bekommt die App, die vorher vorne war, den Fokus zurück, damit das nächste Diktat dort landet.
 
 | Bereich | Inhalt |
 |---|---|
 | Allgemein | Hotkey als Tastenkappen, **Ändern…** öffnet das Fenster zum Aufnehmen einer neuen Taste (einzelner Modifier wie rechte ⌥, Kombination wie ⌥ Leertaste oder eine Taste wie F5; Esc, „Abbrechen“ oder Schließen lassen die Belegung, ⌘Q und ⌘W sind gesperrt). Modus Halten oder Drücken für Start und Stopp. **Töne bei Start und Stopp** und **Mitteilung bei Fehlern**, beide anfangs aus. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option einschaltet, nie beim Start und nie mitten in einem Fehler; ohne Erlaubnis steht ein Fehler nur im Panel. |
 | Sprache | System, Deutsch oder English. „System“ nimmt die erste Sprache aus der Liste der bevorzugten Sprachen (Systemeinstellungen → Allgemein → Sprache & Region), für die es ein Spracherkennungsmodell gibt, und zeigt sie an, z. B. „System (Englisch)“. Die Region allein schaltet die Sprache nie um: Bei englischem macOS mit Region Deutschland gibt es den Knopf „Region Deutschland: Deutsch verwenden“. Fehlt ein Modell, steht „Modell nicht installiert“ dahinter; der Status des aktiven Modells steht darunter, mit **Laden** bzw. **Erneut versuchen**. Mikrofon: Automatisch (eingebautes bevorzugt) oder ein festes Gerät; ein abgestecktes Gerät steht als „(nicht verbunden)“ in der Liste, virtuelle Geräte (Teams, Zoom, Aggregate) in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten. |
-| Korrektur | Textkorrektur (Apple Intelligence, Claude CLI, Codex CLI, Aus) und Meeting-Zusammenfassung („Wie Textkorrektur“ oder eigener Provider), Modell für die CLI-Provider, Zeitlimit. **Jetzt testen** schickt einen Beispieltext durch Wörterbuch und Korrektur und zeigt Ergebnis und Dauer oder den Grund, warum der Rohtext bliebe. Nichts wird eingefügt. |
+| Korrektur | Textkorrektur (Apple Intelligence, Claude CLI, Codex CLI, Aus) und Meeting-Zusammenfassung („Wie Textkorrektur“ oder eigener Provider), Modell für die CLI-Provider, Zeitlimit. **Jetzt testen** schickt einen Beispieltext durch Wörterbuch und Korrektur und zeigt Ergebnis und Dauer oder den Grund, warum der Rohtext bliebe. Nichts wird eingefügt. Bei Claude und Codex gehen wie beim Diktat der Beispieltext und die Wörterbuch-Begriffe an die CLI. |
 | Wörterbuch | Liste der Begriffe aus `vocabulary.txt`: hinzufügen, bearbeiten (Doppelklick), entfernen, per Ziehen umsortieren oder A–Z sortieren, **Im Editor öffnen**. Siehe [Wörterbuch](#wörterbuch). |
 | Verlauf | Verlauf speichern an/aus, Anzahl (5, 10, 20, 50), wie viele gespeichert sind, **Löschen…**. |
 | Berechtigungen | Mikrofon, Bedienungshilfen, Systemaudio-Aufnahme und Mitteilungen mit Status und Knopf zum Erteilen bzw. in die Systemeinstellungen. Systemaudio lässt sich nicht abfragen; die App warnt, wenn ein Meeting 30 Sekunden lang nichts hört. Der Status aktualisiert sich, wenn man aus den Systemeinstellungen zurückkommt. |

@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var renderedLocaleMenu: LocaleMenuKey?
     private let meetingItem = NSMenuItem(title: "Meeting aufnehmen", action: #selector(toggleMeeting), keyEquivalent: "")
+    /// Shown below the status line only while it names a problem (notice): the short way to the details.
+    private let logItem = NSMenuItem(title: "Log öffnen", action: #selector(openLog), keyEquivalent: "")
 
     override init() {
         let loaded = Settings.load() // V24: reading never writes
@@ -46,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func render() {
         let status = controller.status
         statusLine.title = status.title
+        logItem.isHidden = status.notice == nil
         statusItem?.button?.image = NSImage(systemSymbolName: status.symbol, accessibilityDescription: status.title)
         meetingItem.title = controller.isMeetingActive ? "Meeting beenden" : "Meeting aufnehmen"
         meetingItem.isEnabled = !controller.isStoppingMeeting
@@ -63,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         statusLine.isEnabled = false
         menu.addItem(statusLine)
+        logItem.target = self
+        logItem.isHidden = true
+        menu.addItem(logItem)
         meetingItem.target = self
         menu.addItem(meetingItem)
         let historyItem = NSMenuItem(title: "Letzte Diktate", action: nil, keyEquivalent: "")
@@ -290,6 +296,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do { try system.openMeetingsFolder() }
         catch { controller.showNotice("Meetings-Ordner: \(error.localizedDescription)") }
     }
+
+    @objc private func openLog() { system.openLog() }
 
     private func actionItem(_ title: String, _ action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
