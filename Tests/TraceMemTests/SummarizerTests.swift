@@ -137,8 +137,8 @@ private func run(_ text: String, maxChars: Int, model: FakeModel, language: Stri
         return "- Notiz"
     }
     let started = ContinuousClock.now
-    await #expect(throws: Cleanup.Failure.totalTimeout) {
-        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .milliseconds(150))
+    await #expect(throws: Cleanup.Failure.totalTimeout(minutes: 0)) {
+        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .fixed(.milliseconds(150)))
             .run(transcript(lines: 100), progress: { _ in }, generate: slow)
     }
     #expect(ContinuousClock.now - started < .seconds(2))
@@ -154,11 +154,45 @@ private func run(_ text: String, maxChars: Int, model: FakeModel, language: Stri
         return "- Notiz"
     }
     let task = Task {
-        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .seconds(60))
+        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .fixed(.seconds(60)))
             .run(transcript(lines: 100), progress: { _ in }, generate: slow)
     }
     while calls.withLock({ $0 }) == 0 { await Task.yield() }
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
     #expect(calls.withLock { $0 } == 1)
+}
+
+/// Review #7 (Darlene): a fixed total limit cut long on-device summaries every time. The limit grows with the parts,
+/// up to a cap; a long meeting that needs more than the floor now finishes.
+@Test func totalLimitGrowsWithThePartsUpToTheCap() async throws {
+    let limit = SummaryTimeLimit(floor: .seconds(600), perPart: .seconds(120), cap: .seconds(3600))
+    #expect(limit.limit(parts: 1) == .seconds(600))
+    #expect(limit.limit(parts: 20) == .seconds(2400)) // ≈ 2 h meeting on Apple on-device
+    #expect(limit.limit(parts: 100) == .seconds(3600))
+    #expect(Cleanup.summaryTimeLimit == limit)
+
+    let text = transcript(lines: 100)
+    let parts = TranscriptChunker.chunks(text, maxChars: 200).count
+    let steady: @Sendable (String, String) async throws -> String = { _, _ in
+        try await Task.sleep(for: .milliseconds(10))
+        return "- Notiz"
+    }
+    // floor alone (50 ms) is far below parts × 10 ms; per part 80 ms leaves room for the merges
+    let scaled = SummaryTimeLimit(floor: .milliseconds(50), perPart: .milliseconds(80), cap: .seconds(20))
+    let out = try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: scaled)
+        .run(text, progress: { _ in }, generate: steady)
+    #expect(!out.isEmpty && parts > 5)
+
+    let capped = SummaryTimeLimit(floor: .milliseconds(50), perPart: .milliseconds(80), cap: .milliseconds(60))
+    await #expect(throws: Cleanup.Failure.totalTimeout(minutes: 0)) {
+        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: capped)
+            .run(text, progress: { _ in }, generate: steady)
+    }
+}
+
+@Test func onDeviceTotalTimeoutPointsToTheSettings() {
+    #expect(Cleanup.Failure.totalTimeout(minutes: 40).description == "dauerte länger als 40 min")
+    #expect(Cleanup.Failure.totalTimeout(minutes: 40, switchProvider: true).description
+            == "dauerte länger als 40 min. Für lange Meetings unter Einstellungen → Korrektur Claude oder Codex für die Zusammenfassung wählen")
 }

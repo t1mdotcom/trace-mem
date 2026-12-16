@@ -41,7 +41,16 @@ final class MeetingSession: MeetingRecorder {
     private var pumpTasks: [Task<Void, Never>] = []   // never awaited: input sequences don't end on cancel
     private var resultTasks: [Task<Void, Never>] = [] // end when analyzers finish
 
-    init(bandCount: Int) { self.bandCount = bandCount }
+    typealias Summarize = @Sendable (_ transcript: String, _ languageCode: String?, _ settings: Settings,
+                                     _ progress: @escaping @Sendable (SummaryProgress) async -> Void) async
+        -> (text: String?, failure: Cleanup.Failure?)
+    /// `Cleanup.summarize`; tests pass a fake to drive the summary slot without a model.
+    private let summarizeTranscript: Summarize
+
+    init(bandCount: Int, summarize: @escaping Summarize = Cleanup.summarize) {
+        self.bandCount = bandCount
+        summarizeTranscript = summarize
+    }
 
     func levels(_ source: MeetingSource, at now: Double) -> [Float] { meters[source]?.levels(at: now) ?? [] }
 
@@ -146,8 +155,13 @@ final class MeetingSession: MeetingRecorder {
         writer = nil
         await teardown()
         try w.finish(summary: nil, ended: ended)
-        unsummarized = Unsummarized(writer: w, ended: ended, languageCode: languageCode, modified: Self.modified(w.url))
+        keepForSummary(w, ended: ended, languageCode: languageCode)
         return w.url
+    }
+
+    /// The stopped meeting's transcript stays here (the slot) until its summary succeeds or the next meeting starts.
+    func keepForSummary(_ writer: TranscriptWriter, ended: Date, languageCode: String?) {
+        unsummarized = Unsummarized(writer: writer, ended: ended, languageCode: languageCode, modified: Self.modified(writer.url))
     }
 
     /// Summary of the last stopped meeting in its language (map-reduce for long meetings), progress to the panel;
@@ -160,7 +174,7 @@ final class MeetingSession: MeetingRecorder {
         let unchanged = { Self.modified(u.writer.url) == u.modified }
         let changed = NSError(domain: "trace-mem", code: 4, userInfo: [NSLocalizedDescriptionKey: "Datei wurde inzwischen geändert"])
         guard unchanged() else { unsummarized = nil; throw changed }
-        let s = await Cleanup.summarize(TranscriptWriter.body(u.writer.written), languageCode: u.languageCode, settings: settings) { [weak self] p in
+        let s = await summarizeTranscript(TranscriptWriter.body(u.writer.written), u.languageCode, settings) { [weak self] p in
             await MainActor.run { self?.onSummaryProgress(p) }
         }
         let current = unsummarized?.writer.url == u.writer.url // else a newer meeting owns the slot

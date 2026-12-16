@@ -121,6 +121,18 @@ enum TranscriptChunker {
     }
 }
 
+/// Time budget of a whole summary (all parts and merges): `perPart` × parts, at least `floor`, at most `cap`. A fixed
+/// limit cut very long meetings on the slow on-device model every time, and "Wiederholen" ran into the same wall.
+struct SummaryTimeLimit: Equatable, Sendable {
+    var floor: Duration
+    var perPart: Duration = .zero
+    var cap: Duration
+
+    static func fixed(_ limit: Duration) -> SummaryTimeLimit { SummaryTimeLimit(floor: limit, cap: limit) }
+
+    func limit(parts: Int) -> Duration { min(cap, max(floor, perPart * parts)) }
+}
+
 /// Map-reduce summary for models with a small context (F10, Apple on-device ~4k tokens): a transcript that fits is
 /// one request; otherwise each chunk is summarized in order (map), then the partial summaries are merged (reduce),
 /// in rounds while they are still too long together. Pure apart from `generate`, tested.
@@ -128,8 +140,8 @@ struct MapReduceSummarizer: Sendable {
     /// Largest input per request, in characters.
     var maxChars: Int
     var prompts: SummaryPrompts
-    /// Longest the whole run (all parts and merges) may take → `Cleanup.Failure.totalTimeout`; nil = no limit.
-    var totalLimit: Duration?
+    /// Longest the whole run may take, from the number of parts → `Cleanup.Failure.totalTimeout`; nil = no limit.
+    var totalLimit: SummaryTimeLimit?
 
     /// `generate(instructions, input)` runs one model request; `Cleanup.Failure.tooLong` from it makes the input
     /// split in half and retried (the char budget is an estimate of the token budget). Cancelling the calling task
@@ -137,22 +149,25 @@ struct MapReduceSummarizer: Sendable {
     func run(_ transcript: String,
              progress: @escaping @Sendable (SummaryProgress) async -> Void,
              generate: @escaping @Sendable (String, String) async throws -> String) async throws -> String {
-        guard let totalLimit else { return try await runParts(transcript, progress: progress, generate: generate) }
-        return try await Cleanup.withTimeout(totalLimit, error: .totalTimeout) {
-            try await runParts(transcript, progress: progress, generate: generate)
+        let chunks = TranscriptChunker.chunks(transcript, maxChars: maxChars)
+        guard let totalLimit else { return try await runParts(transcript, chunks, progress: progress, generate: generate) }
+        let limit = totalLimit.limit(parts: chunks.count)
+        return try await Cleanup.withTimeout(limit, error: .totalTimeout(minutes: Int(limit.components.seconds / 60))) {
+            try await runParts(transcript, chunks, progress: progress, generate: generate)
         }
     }
 
-    private func runParts(_ transcript: String,
+    /// `chunks` = `transcript` split at `maxChars`.
+    private func runParts(_ transcript: String, _ chunks: [String],
                           progress: @Sendable (SummaryProgress) async -> Void,
                           generate: @Sendable (String, String) async throws -> String) async throws -> String {
-        let chunks = TranscriptChunker.chunks(transcript, maxChars: maxChars)
         if chunks.count <= 1 {
             await progress(.whole)
             do { return try await generate(prompts.final(fromParts: false), transcript) }
             catch Cleanup.Failure.tooLong where maxChars > 1 { // estimate was too generous: go the long way
-                return try await MapReduceSummarizer(maxChars: max(1, min(maxChars, transcript.count) / 2), prompts: prompts)
-                    .runParts(transcript, progress: progress, generate: generate)
+                let smaller = MapReduceSummarizer(maxChars: max(1, min(maxChars, transcript.count) / 2), prompts: prompts)
+                return try await smaller.runParts(transcript, TranscriptChunker.chunks(transcript, maxChars: smaller.maxChars),
+                                                  progress: progress, generate: generate)
             }
         }
         var partials: [String] = []
