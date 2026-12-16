@@ -28,10 +28,14 @@ struct HotkeyEvent: Equatable, Sendable {
     var onSilence: (SilenceChange) -> Void { get set }
     /// A final line of either source was transcribed.
     var onSegment: (TranscriptWriter.Segment) -> Void { get set }
-    /// `stop` finished the transcript and now waits for the summary provider.
-    var onSummaryStarted: () -> Void { get set }
+    /// Summary step during `summarize`: whole transcript, part x of n, merging (F10).
+    var onSummaryProgress: (SummaryProgress) -> Void { get set }
     func start(locale: Locale, inputDeviceUID: String?) async throws
-    func stop(settings: Settings) async throws -> MeetingResult
+    /// Finalizes the transcript and writes the file without a summary; the transcript stays in memory.
+    func stop() async throws -> URL
+    /// Summary of the last stopped meeting, also for "Wiederholen"; rewrites the file unless it changed meanwhile.
+    /// Cancelling the calling task stops it: the file says so and the result offers a retry.
+    func summarize(settings: Settings) async throws -> MeetingResult
     /// Equalizer bands of `source` at monotonic time `now`; empty while no meeting runs (V27, V34).
     func levels(_ source: MeetingSource, at now: Double) -> [Float]
 }
@@ -50,6 +54,10 @@ struct HotkeyEvent: Equatable, Sendable {
     var onStop: () -> Void { get set }
     /// "Datei öffnen" button in the done state.
     var onOpen: () -> Void { get set }
+    /// "Wiederholen" button in the done state when the summary failed.
+    var onRetry: () -> Void { get set }
+    /// "Abbrechen" button while summarizing.
+    var onCancelSummary: () -> Void { get set }
     func show(_ state: MeetingPanelState)
     func hide()
 }
@@ -77,9 +85,19 @@ enum SoundCue: Sendable { case start, stop }
 /// Stateless side effects: locale lookup, files, cleanup providers, pasteboard, workspace, sounds, notifications, log.
 @MainActor protocol AppEnvironment: AnyObject {
     func resolveLocale(_ preferred: String?) async -> Locale
+    /// "System" language, region alternative and installed models for the language menu (F8).
+    func speechLanguages() async -> SpeechLanguages
     func loadVocabulary() throws -> Vocabulary
     func cleanup(_ text: String, terms: [String], settings: Settings) async -> (text: String, failure: Cleanup.Failure?)
-    func paste(_ text: String) async
+    /// ⌘V into the focused app; `notPasted` leaves the text on the clipboard (V35).
+    func paste(_ text: String) async -> PasteOutcome
+    func copy(_ text: String)
+    /// App that receives the next paste, for the history.
+    func frontmostAppName() -> String?
+    /// `history.json` (I.history): missing → empty.
+    func loadHistory() throws -> DictationHistory
+    func saveHistory(_ history: DictationHistory) throws
+    func deleteHistory() throws
     func open(_ url: URL)
     func save(_ settings: Settings) throws
     func play(_ cue: SoundCue)
@@ -110,10 +128,20 @@ final class AppController {
             if oldValue.hotkey != settings.hotkey { matcher = HotkeyMatcher(binding: settings.hotkey) }
             persistSettings()
             if !oldValue.errorNotifications, settings.errorNotifications { askForNotificationPermission() }
+            if oldValue.historyEnabled, !settings.historyEnabled { clearHistory() } // V35: off = nothing kept
             onChange()
         }
     }
-    /// Meeting file is being finalized (summary can take a while); the menu item is disabled meanwhile.
+    /// Last dictations, newest first (menu "Letzte Diktate"); empty while the history is off.
+    private(set) var history = DictationHistory() {
+        didSet { onChange() }
+    }
+    /// Language menu data; nil until looked up after launch.
+    private(set) var languages: SpeechLanguages? {
+        didSet { onChange() }
+    }
+    /// Meeting transcript is being finalized; the menu item is disabled meanwhile. The summary runs afterwards in
+    /// the background (`summaryTask`) and blocks neither the next meeting nor a dictation.
     private(set) var isStoppingMeeting = false {
         didSet { onChange() }
     }
@@ -130,6 +158,10 @@ final class AppController {
     private var meetingLive = MeetingLive()
     /// Finished meeting shown in the panel until the file is opened or the panel closed.
     private var meetingResult: MeetingResult?
+    /// Background summary of the last meeting (F10); cancelled by the panel or the next meeting.
+    private var summaryTask: Task<Void, Never>?
+    /// Bumped whenever a summary is started or superseded, so a cancelled one leaves the panel alone.
+    private var summaryGeneration = 0
     private let hotkey: HotkeyEventSource
     private let capture: HotkeyCaptureUI
     private let env: AppEnvironment
@@ -137,6 +169,8 @@ final class AppController {
     private var startTask: Task<Void, Never>?
     private var assetGeneration = 0
     private var assetsInstalling = false
+    /// Language of the model being installed, for the progress text.
+    private var installingLanguage = ""
     /// Async flows in progress, so `settle()` can wait for them.
     private var work: [Int: Task<Void, Never>] = [:]
     private var workCounter = 0
@@ -155,22 +189,25 @@ final class AppController {
 
         dictation.onUpdate = { [indicator] text in indicator.update(text: text) }
         dictation.onAssetProgress = { [unowned self] p in
-            if p < 1 { status.setBlocker(.model, "Sprachmodell lädt \(Int(p * 100))%") }
+            if p < 1 { status.setBlocker(.model, "Sprachmodell \(installingLanguage) lädt \(Int(p * 100))%") }
         }
         meeting.onSilence = { [unowned self] change in meetingSilence(change) }
         meeting.onSegment = { [unowned self] segment in meetingSegment(segment) }
-        meeting.onSummaryStarted = { [unowned self] in if isStoppingMeeting { meetingPanel.show(.summarizing) } }
+        meeting.onSummaryProgress = { [unowned self] p in if summaryTask != nil { meetingPanel.show(.summarizing(p)) } }
         meetingPanel.onStop = { [unowned self] in toggleMeeting() }
         meetingPanel.onOpen = { [unowned self] in openMeetingFile() }
+        meetingPanel.onRetry = { [unowned self] in retrySummary() }
+        meetingPanel.onCancelSummary = { [unowned self] in summaryTask?.cancel() }
         hotkey.onEvent = { [unowned self] event in handleHotkey(event) }
     }
 
-    /// App finished launching: show a settings load problem (V24), install the speech model (V6).
+    /// App finished launching: show a settings load problem (V24), load the history, install the speech model (V6).
     func launch(settingsWarning: String?) {
         if let settingsWarning {
             env.logError("settings: \(settingsWarning)")
             status.notice = settingsWarning
         }
+        loadHistory()
         installAssets()
     }
 
@@ -215,21 +252,34 @@ final class AppController {
         }
     }
 
-    /// V6: install the speech model for the current locale; blocks dictation until done or failed.
+    /// V6: install the speech model for the current locale; blocks dictation until done or failed. The reason names
+    /// the language (F8), so a model for the wrong language is visible in the menu and on the HUD.
     private func installAssets() {
         assetGeneration += 1
         let generation = assetGeneration
         assetsInstalling = true
         spawn { [unowned self] in
             var reason: String?
-            do { try await dictation.ensureAssets(locale: await env.resolveLocale(settings.locale)) }
+            let locale = await env.resolveLocale(settings.locale)
+            installingLanguage = SpeechLanguage.name(locale)
+            do { try await dictation.ensureAssets(locale: locale) }
             catch {
                 env.logError("speech model: \(error)")
-                reason = "Sprachmodell: \(error.localizedDescription)"
+                reason = "Sprachmodell \(SpeechLanguage.name(locale)): \(error.localizedDescription)"
             }
             guard generation == assetGeneration else { return } // superseded by a locale change
             assetsInstalling = false
             status.setBlocker(.model, reason)
+            await refreshLanguages()
+        }
+    }
+
+    /// F8: "System" without any preferred language that has speech recognition says so; the menu shows the rest.
+    private func refreshLanguages() async {
+        let found = await env.speechLanguages()
+        languages = found
+        if settings.locale == nil, let wanted = found.unsupportedPreferred {
+            status.notice = "Keine Spracherkennung für \(wanted) – \(SpeechLanguage.name(found.system)) aktiv"
         }
     }
 
@@ -299,14 +349,83 @@ final class AppController {
                 if text.isEmpty {
                     indicator.show(.empty)
                 } else {
-                    await env.paste(text)
+                    let app = env.frontmostAppName()
+                    let outcome = await env.paste(text)
+                    remember(HistoryEntry(date: Date(), raw: raw, text: text, app: app, pasted: outcome == .pasted))
                     indicator.update(text: text)
-                    indicator.show(.pasted(note: status.notice)) // notice: cleanup skipped or vocabulary unreadable
+                    switch outcome {
+                    case .pasted: indicator.show(.pasted(note: status.notice)) // notice: cleanup skipped | vocabulary
+                    case .notPasted(let reason): notPasted(reason, inHistory: settings.historyEnabled)
+                    }
                 }
                 if status.phase == .transcribing || status.phase == .cleanup { status.phase = .idle }
             } catch {
                 fail("Transkription: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// V35: no target for ⌘V → the text is on the clipboard (and in the history); HUD and status line say so.
+    private func notPasted(_ reason: String, inHistory: Bool) {
+        env.logError("paste skipped: \(reason)") // V25: reason only
+        status.notice = "Nicht eingefügt: \(reason)"
+        indicator.show(.notPasted("\(reason) – Text liegt in der Zwischenablage\(inHistory ? " und im Verlauf" : "")"))
+    }
+
+    // MARK: history (I.history, V35): local only, bounded, never logged
+
+    private func loadHistory() {
+        guard settings.historyEnabled else {
+            deleteHistoryFile() // switched off in settings.json while the app was closed
+            return
+        }
+        do { history = try env.loadHistory() }
+        catch {
+            env.logError("history load: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht lesbar (\(error.localizedDescription)) – neu begonnen"
+        }
+    }
+
+    private func remember(_ entry: HistoryEntry) {
+        guard settings.historyEnabled else { return }
+        history.add(entry)
+        do { try env.saveHistory(history) }
+        catch {
+            env.logError("history save: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht gespeichert: \(error.localizedDescription)"
+        }
+    }
+
+    /// Menu "Verlauf löschen" and switching the history off.
+    func clearHistory() {
+        history.clear()
+        deleteHistoryFile()
+    }
+
+    private func deleteHistoryFile() {
+        do { try env.deleteHistory() }
+        catch {
+            env.logError("history delete: \(error.localizedDescription)")
+            status.notice = "Verlauf nicht gelöscht: \(error.localizedDescription)"
+        }
+    }
+
+    /// Menu "Kopieren" / "Rohtext kopieren".
+    func copyHistoryEntry(_ id: HistoryEntry.ID, raw: Bool = false) {
+        guard let entry = history.entry(id) else { return }
+        env.copy(raw ? entry.raw : entry.text)
+    }
+
+    /// Menu "Erneut einfügen": into whatever app has the focus now. Not while a dictation runs (its HUD and paste).
+    func pasteHistoryEntry(_ id: HistoryEntry.ID) {
+        guard let entry = history.entry(id), status.phase == .idle || status.phase == .meeting else { return }
+        spawn { [unowned self] in
+            let outcome = await env.paste(entry.text)
+            switch outcome {
+            case .pasted: indicator.show(.pasted(note: nil))
+            case .notPasted(let reason): notPasted(reason, inHistory: false)
+            }
+            indicator.update(text: entry.text)
         }
     }
 
@@ -422,8 +541,41 @@ final class AppController {
         meetingResult = nil
     }
 
+    /// Panel button after a failed or cancelled summary (model still loading, timeout, CLI error): try again with
+    /// the current provider, in the background like the first run.
+    func retrySummary() {
+        guard let previous = meetingResult, previous.canRetrySummary, summaryTask == nil, status.phase != .meeting else { return }
+        summarize(file: previous.file)
+    }
+
+    /// Runs the summary in the background and shows the result in the panel. A thrown error (file changed
+    /// meanwhile) keeps the file, says why in the panel and the status line, and leaves a dictation alone.
+    private func summarize(file: URL) {
+        summaryGeneration += 1
+        let generation = summaryGeneration
+        summaryTask = spawn { [unowned self] in
+            let result: MeetingResult
+            do { result = try await meeting.summarize(settings: settings) }
+            catch {
+                let reason = "Zusammenfassung nicht geschrieben: \(error.localizedDescription)"
+                env.logError(reason)
+                if generation == summaryGeneration { status.notice = reason }
+                result = MeetingResult(file: file, summaryNote: reason)
+            }
+            guard generation == summaryGeneration else { return } // superseded by a new meeting: the panel is its
+            summaryTask = nil
+            meetingResult = result
+            meetingPanel.show(.done(result))
+        }
+    }
+
     private func startMeeting() {
         guard status.canStart else { retryFailedModelInstall(); return } // V11
+        if let summaryTask { // the file already holds the transcript; it notes the cancelled summary
+            summaryTask.cancel()
+            self.summaryTask = nil
+            summaryGeneration += 1
+        }
         status.notice = nil
         status.phase = .meeting
         meetingLive = MeetingLive()
@@ -442,6 +594,7 @@ final class AppController {
         }
     }
 
+    /// The transcript is final once `stop` returns: meeting and dictation are free again while the summary runs.
     private func stopMeeting() {
         isStoppingMeeting = true
         meetingPanel.show(.finishing)
@@ -450,11 +603,11 @@ final class AppController {
             defer { isStoppingMeeting = false }
             guard status.phase == .meeting, meeting.isRunning else { return } // the start failed and said why
             do {
-                let result = try await meeting.stop(settings: settings)
-                meetingResult = result
-                meetingPanel.show(.done(result))
+                let file = try await meeting.stop()
                 status.notice = nil
                 status.phase = .idle
+                meetingResult = MeetingResult(file: file)
+                summarize(file: file)
             } catch {
                 meetingPanel.hide()
                 fail("Meeting: \(error.localizedDescription)")

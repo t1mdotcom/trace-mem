@@ -6,6 +6,8 @@ enum IndicatorState: Equatable, Sendable {
     case cleanup
     /// Text was pasted; `note` names a fallback (e.g. cleanup skipped → raw text).
     case pasted(note: String?)
+    /// Nothing to paste into (no text field, app not answering): the text is on the clipboard and in the history.
+    case notPasted(String)
     /// Recording ended without recognized text.
     case empty
     /// Hotkey pressed while a blocker (permission, speech model) prevents recording.
@@ -19,6 +21,7 @@ enum IndicatorState: Equatable, Sendable {
         case .transcribing: "TRANSKRIBIERE"
         case .cleanup: "KORRIGIERE"
         case .pasted: "EINGEFÜGT"
+        case .notPasted: "NICHT EINGEFÜGT"
         case .empty: "NICHTS ERKANNT"
         case .blocked: "GESPERRT"
         case .failed: "FEHLER"
@@ -31,14 +34,14 @@ enum IndicatorState: Equatable, Sendable {
         case .listening, .transcribing, .cleanup: nil
         case .pasted: 1.2
         case .empty: 1.6
-        case .blocked, .failed: 3.5
+        case .blocked, .failed, .notPasted: 3.5
         }
     }
 
     /// Reason shown in the text area instead of the transcript.
     var message: String? {
         switch self {
-        case .blocked(let reason), .failed(let reason): reason
+        case .blocked(let reason), .failed(let reason), .notPasted(let reason): reason
         default: nil
         }
     }
@@ -50,6 +53,7 @@ enum IndicatorState: Equatable, Sendable {
         case .transcribing: "Transkribiere"
         case .cleanup: "Korrigiere"
         case .pasted(let note): note.map { "Eingefügt, \($0)" } ?? "Eingefügt"
+        case .notPasted(let reason): "Nicht eingefügt: \(reason)"
         case .empty: "Nichts erkannt"
         case .blocked(let reason): "Gesperrt: \(reason)"
         case .failed(let reason): "Fehler: \(reason)"

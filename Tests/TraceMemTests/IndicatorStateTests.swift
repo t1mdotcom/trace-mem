@@ -21,7 +21,7 @@ import Testing
 
 @Test func onlyFinishedStatesHideThemselves() {
     let running: [IndicatorState] = [.listening, .transcribing, .cleanup]
-    let finished: [IndicatorState] = [.pasted(note: nil), .empty, .blocked("x"), .failed("x")]
+    let finished: [IndicatorState] = [.pasted(note: nil), .empty, .blocked("x"), .failed("x"), .notPasted("x")]
     #expect(running.allSatisfy { $0.linger == nil })
     #expect(finished.allSatisfy { ($0.linger ?? 0) > 0 })
 }

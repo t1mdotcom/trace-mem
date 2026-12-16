@@ -29,13 +29,18 @@ struct Settings: Codable, Equatable, Sendable {
     /// System notification when an action fails (the menu bar may be hidden). Off unless the user turns it on;
     /// switching it on asks for the permission (V30).
     var errorNotifications: Bool = false
+    /// Keep the last dictations in `history.json` (menu "Letzte Diktate"). Off → nothing stored, file deleted.
+    var historyEnabled: Bool = true
 
-    static let url: URL = {
+    /// `~/Library/Application Support/trace-mem/`, created on first use.
+    static let directory: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("trace-mem", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("settings.json")
+        return dir
     }()
+
+    static let url = directory.appendingPathComponent("settings.json")
 
     struct Loaded: Sendable {
         var settings: Settings
@@ -110,6 +115,7 @@ extension Settings {
         inputDeviceName = optional(.inputDeviceName)
         feedbackSounds = value(.feedbackSounds, feedbackSounds)
         errorNotifications = value(.errorNotifications, errorNotifications)
+        historyEnabled = value(.historyEnabled, historyEnabled)
     }
 }
 

@@ -11,7 +11,20 @@ final class MeetingSession: MeetingRecorder {
     private(set) var fileURL: URL?
     var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
     var onSilence: (SilenceChange) -> Void = { _ in }
-    var onSummaryStarted: () -> Void = {}
+    var onSummaryProgress: (SummaryProgress) -> Void = { _ in }
+
+    /// Last stopped meeting whose summary is still missing: kept in memory for `summarize` until it succeeds or the
+    /// next meeting starts (F10).
+    private struct Unsummarized {
+        var writer: TranscriptWriter
+        var ended: Date
+        var languageCode: String?
+        /// Modification date after our write; a different one means the user edited the file.
+        var modified: Date?
+    }
+    private var unsummarized: Unsummarized?
+    /// Language of the running meeting, for the summary prompt.
+    private var languageCode: String?
 
     /// Equalizer bands per source for the meeting panel (V34: FFT off the main actor, only while recording).
     private let bandCount: Int
@@ -36,6 +49,8 @@ final class MeetingSession: MeetingRecorder {
         guard !isRunning else { return } // V11
         Diag.log("meeting start")
         let started = Date()
+        unsummarized = nil
+        languageCode = locale.language.languageCode?.identifier
         clock = MeetingClock(origin: HostClock.now)
         silence = SilenceMonitor()
         meters = Dictionary(uniqueKeysWithValues: MeetingSource.allCases.map { ($0, MeetingMeter(bandCount: bandCount)) })
@@ -107,10 +122,12 @@ final class MeetingSession: MeetingRecorder {
         }
     }
 
-    /// Finalizes both streams, writes summary (if provider set), returns the file.
-    func stop(settings: Settings) async throws -> MeetingResult {
-        guard isRunning, let url = fileURL else { throw NSError(domain: "trace-mem", code: 2) }
+    /// Finalizes both streams and writes the file without a summary. End time = stop. The transcript stays in
+    /// memory for `summarize`.
+    func stop() async throws -> URL {
+        guard isRunning, fileURL != nil else { throw NSError(domain: "trace-mem", code: 2) }
         Diag.log("meeting stop")
+        let ended = Date()
         isRunning = false
         silenceTask?.cancel()
         micProvider?.captureSession.stopRunning()
@@ -126,15 +143,48 @@ final class MeetingSession: MeetingRecorder {
         Diag.log("meeting: tasks done")
 
         var w = writer!
-        try w.finish(summary: nil)
-        let transcript = TranscriptWriter.body(w.written)
-        if (settings.summaryProvider ?? settings.provider) != .none, !w.written.isEmpty { onSummaryStarted() }
-        let s = await Cleanup.summarize(transcript, settings: settings)
+        writer = nil
+        await teardown()
+        try w.finish(summary: nil, ended: ended)
+        unsummarized = Unsummarized(writer: w, ended: ended, languageCode: languageCode, modified: Self.modified(w.url))
+        return w.url
+    }
+
+    /// Summary of the last stopped meeting in its language (map-reduce for long meetings), progress to the panel;
+    /// also the panel's "Wiederholen". Rewrites the file only if nobody changed it since our write. Cancelling the
+    /// calling task stops the summary: the file says so and the result offers a retry.
+    func summarize(settings: Settings) async throws -> MeetingResult {
+        guard let u = unsummarized else {
+            throw NSError(domain: "trace-mem", code: 3, userInfo: [NSLocalizedDescriptionKey: "kein Transkript mehr im Speicher"])
+        }
+        let unchanged = { Self.modified(u.writer.url) == u.modified }
+        let changed = NSError(domain: "trace-mem", code: 4, userInfo: [NSLocalizedDescriptionKey: "Datei wurde inzwischen geändert"])
+        guard unchanged() else { unsummarized = nil; throw changed }
+        let s = await Cleanup.summarize(TranscriptWriter.body(u.writer.written), languageCode: u.languageCode, settings: settings) { [weak self] p in
+            await MainActor.run { self?.onSummaryProgress(p) }
+        }
+        let current = unsummarized?.writer.url == u.writer.url // else a newer meeting owns the slot
+        if s.text == nil, s.failure == nil { // no provider or empty transcript: the file is final as it is
+            if current { unsummarized = nil }
+            return MeetingResult(file: u.writer.url)
+        }
+        guard unchanged() else { // edited while the summary ran
+            if current { unsummarized = nil }
+            throw changed
+        }
         let note = s.failure.map { "Zusammenfassung übersprungen: \($0.description)" }
         if let f = s.failure { Diag.error("summary skipped: \(f.description)") }
-        try w.finish(summary: s.text ?? note.map { "_\($0)_" }, ended: Date())
-        await teardown()
-        return MeetingResult(file: url, summaryNote: note)
+        var w = u.writer
+        try w.finish(summary: s.text ?? note.map { "_\($0)_" }, ended: u.ended)
+        let retry = s.failure != nil
+        if current {
+            unsummarized = retry ? Unsummarized(writer: w, ended: u.ended, languageCode: u.languageCode, modified: Self.modified(w.url)) : nil
+        }
+        return MeetingResult(file: w.url, summaryNote: note, canRetrySummary: retry)
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
     private func finishMeters() {

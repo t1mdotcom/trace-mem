@@ -9,9 +9,10 @@ Zweiter Modus: Meeting-Transkription. Mikrofon und System-Audio werden parallel 
 1. Globaler Hotkey (frei wählbar, Modifier oder Tastenkombination, Halten- oder Umschalt-Modus) startet die Aufnahme.
 2. Das Mikrofon geht direkt in Apples `SpeechAnalyzer` / `SpeechTranscriber`. Das Modell läuft lokal, Audio verlässt den Rechner nicht.
 3. Ein kleines Panel unten in der Bildschirmmitte zeigt einen LED-Equalizer (Frequenzbalken aus dem Mikrofonsignal), die Laufzeit und den Zwischentext in zwei Zeilen. Danach zeigt es kurz „Transkribiere“, „Korrigiere“ und „Eingefügt“ oder den Fehlergrund, damit man ohne Menü sieht, was passiert. Bei „Bewegung reduzieren“ entfallen Animationen.
-4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt.
+4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt. Ist erkennbar kein Ziel da (kein Fenster mit Fokus, App reagiert nicht), sendet die App kein ⌘V, lässt den Text in der Zwischenablage und meldet „Nicht eingefügt“.
 5. Optionale Textkorrektur (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
 6. Eigenes Wörterbuch für Projektbegriffe (z. B. "Clintview"), siehe [Wörterbuch](#wörterbuch).
+7. Verlauf **Letzte Diktate** im Menü: die letzten 20 Diktate (korrigierter Text und Rohtext, Uhrzeit, Ziel-App) mit **Erneut einfügen**, **Kopieren** und **Rohtext kopieren**. Gespeichert nur lokal in `~/Library/Application Support/trace-mem/history.json` (nur für den eigenen Benutzer lesbar, Rechte 0600), nie im Log und nicht im Time-Machine-Backup (die Datei ist vom Backup ausgenommen). **Verlauf löschen** leert ihn, der Schalter **Verlauf speichern** schaltet ihn ganz ab und löscht die Datei.
 
 ## Meetings transkribieren
 
@@ -22,7 +23,7 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 | Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
-**Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu.
+**Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu, geschrieben in der Sprache des Meetings. Lange Meetings werden dafür in Teilen zusammengefasst und danach zusammengeführt, weil Apples on-device Modell nur etwa 4000 Token auf einmal verarbeitet; Claude und Codex bekommen den Text in einem Stück, solange er unter 300 000 Zeichen bleibt.
 
 ```
 ---
@@ -43,7 +44,7 @@ Während des Meetings schwebt oben rechts ein kleines Panel im Stil des Aufnahme
 
 - Laufzeit, je ein LED-Equalizer für **Ich** (Mikrofon) und **Andere** (System-Audio) mit der Zahl der bisher geschriebenen Zeilen, Knopf **Stopp**.
 - Hört eine Quelle 30 Sekunden lang nichts, wird ihr Streifen gedimmt und darunter steht ein Hinweis, z. B. „Andere: noch kein Ton – Systemaudio-Freigabe prüfen“.
-- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s), am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung, **Datei öffnen** und Schließen.
+- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s je Anfrage, höchstens 10 min insgesamt), bei langen Meetings „Zusammenfassung: Teil 3 von 12…“ und „Teile werden zusammengeführt…“. Die Datei mit dem Transkript ist da schon fertig: Während die Zusammenfassung läuft, gehen Diktat und das nächste Meeting sofort. **Abbrechen** im Panel oder ein neues Meeting bricht die Zusammenfassung ab. Am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung (z. B. „Apple-Intelligence-Modell lädt noch“ oder „abgebrochen“) und dann **Wiederholen**, **Datei öffnen** und Schließen. Wiederholen schreibt die Zusammenfassung nachträglich in die Datei, solange sie seitdem niemand geändert hat.
 - Das Panel lässt sich mit der Maus verschieben (die Position bleibt gespeichert) und mit **−** auf die Kopfzeile minimieren. Bei „Bewegung reduzieren“ gibt es keine Überblendungen und nur einfache Pegel.
 
 Hinweise:
@@ -51,7 +52,7 @@ Hinweise:
 - Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Kommt 30 Sekunden lang kein Ton (auch wenn gar keine Puffer ankommen), warnt die App in der Statuszeile, bis wieder etwas zu hören ist; dasselbe gilt für ein stummes Mikrofon.
 - Über Lautsprecher hört das Mikrofon auch die anderen Teilnehmer, dann tauchen Sätze doppelt auf. Mit Kopfhörern ist die Trennung sauber.
 - Keine Sprecher-Erkennung innerhalb einer Quelle. Alle Gegenstellen heißen `Andere`.
-- Sprache im Menü unter **Sprache** wählen. Die System-Locale ist der Standard.
+- Sprache im Menü unter **Sprache** wählen. Standard ist „System“, siehe [Bedienung](#bedienung).
 - Zum Skripten: `notifyutil -p dev.theinemann.trace-mem.meeting` schaltet den Meeting-Modus um.
 
 ## Voraussetzungen
@@ -108,7 +109,7 @@ rm key.pem dev.p12
 
 Falls die Freigabe trotzdem hängt: `tccutil reset Accessibility dev.theinemann.trace-mem`, App neu starten, erneut erteilen.
 
-Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht in der Statuszeile des Menüs, bis dahin ist die Aufnahme blockiert.
+Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht mit dem Namen der Sprache in der Statuszeile des Menüs (z. B. „Sprachmodell Deutsch lädt 40 %“), bis dahin ist die Aufnahme blockiert.
 
 ## Bedienung
 
@@ -118,7 +119,7 @@ Alles läuft über das Menubar-Icon (Wellenform):
 - **Meeting aufnehmen / beenden**: siehe oben.
 - **Hotkey ändern…**: öffnet ein Fenster mit der aktuellen Belegung als Tastenkappen. Einzelner Modifier (z. B. rechte ⌥), Kombination (z. B. ⌥ Leertaste) oder eine Taste (z. B. F5). Esc, „Abbrechen“ oder der Schließen-Knopf lassen die Belegung unverändert, ⌘Q und ⌘W sind gesperrt.
 - **Modus**: Halten zum Sprechen oder Drücken für Start/Stopp.
-- **Sprache**: System (zeigt, welche Sprache das ist), Deutsch oder English.
+- **Sprache**: System, Deutsch oder English. „System“ nimmt die erste Sprache aus der Liste der bevorzugten Sprachen (Systemeinstellungen → Allgemein → Sprache & Region), für die es ein Spracherkennungsmodell gibt, und zeigt sie an, z. B. „System (Englisch)“. Die Region allein schaltet die Sprache nie um: Bei englischem macOS mit Region Deutschland steht zusätzlich „Region Deutschland: Deutsch verwenden“ im Menü. Ist für eine Sprache noch kein Modell installiert, steht „Modell nicht installiert“ dahinter; beim Auswählen lädt macOS es.
 - **Mikrofon**: Automatisch (eingebautes Mikrofon bevorzugt) oder ein festes Gerät. Ist das gewählte Gerät abgesteckt, steht es als „(nicht verbunden)“ in der Liste und aufgenommen wird mit dem automatisch gewählten Mikrofon. Virtuelle Geräte (Teams, Zoom, Aggregate) stehen in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten und die Wiedergabe leidet.
 - **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
 - **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
@@ -144,17 +145,19 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
   "inputDeviceUID": null,
   "inputDeviceName": null,
   "feedbackSounds": false,
-  "errorNotifications": false
+  "errorNotifications": false,
+  "historyEnabled": true
 }
 ```
 
 - `provider`: `apple` (Standard), `claude`, `codex` oder `none`. `model` gilt nur für die CLI-Provider.
 - `summaryProvider`: Provider für die Meeting-Zusammenfassung, `null` = wie `provider`. Praktisch: Cleanup on-device, Zusammenfassung über Claude.
 - `cleanupTimeoutMs`: gilt für Apple. CLI-Provider brauchen Prozessstart plus Netz und bekommen mindestens 15 s.
-- `locale`: z. B. `de-DE` oder `en-US`. `null` nimmt die Systemsprache.
+- `locale`: z. B. `de-DE` oder `en-US`. `null` = „System“: erste bevorzugte Sprache mit Spracherkennungsmodell.
 - `hotkey.keyCode`: macOS Virtual Keycode, `modifiers`: CGEventFlags-Maske.
 - `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
 - `feedbackSounds`, `errorNotifications`: Töne bei Start/Stopp und Mitteilung bei Fehlern, Standard `false`.
+- `historyEnabled`: Verlauf „Letzte Diktate“ in `history.json`, Standard `true`. `false` löscht die Datei und speichert nichts mehr.
 
 Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 
@@ -195,9 +198,13 @@ Sources/TraceMem/
   EqualizerView.swift     Retro-LED-Equalizer (Core Animation), wiederverwendbar
   Spectrum.swift          FFT (vDSP) → Frequenzbänder, Taktung, Pegel-Ballistik, testbar
   SpectrumFeed+PCM.swift  liest Samples aus AVAudioPCMBuffer für das Spektrum
-  Injector.swift          Pasteboard-Snapshot, ⌘V, Restore
+  Injector.swift          Pasteboard-Snapshot, Ziel-Prüfung (Accessibility), ⌘V, Restore
+  PasteTarget.swift       Regeln, wann ⌘V sicher ins Leere ginge, testbar
+  DictationHistory.swift  Verlauf der letzten 20 Diktate, history.json mit Rechten 0600, testbar
+  SpeechLanguage.swift    Wahl der Sprache für „System“ aus den bevorzugten Sprachen, Regions-Hinweis, testbar
   MicSelection.swift      Mikrofonwahl: Nutzer → eingebaut → Standard
   Cleanup.swift           Text-Cleanup und Meeting-Zusammenfassung: Apple FoundationModels / claude / codex
+  Summarizer.swift        Zusammenfassung langer Meetings in Teilen (Map-Reduce), Prompts je Sprache, testbar
   Vocabulary.swift        Wörterbuch: vocabulary.txt parsen, Fehlerkennungen durch Begriffe ersetzen
   SystemAudioTap.swift    Core Audio Process Tap → PCM-Chunks
   MeetingSession.swift    Mikrofon + System-Tap → zwei Transcriber → TranscriptWriter

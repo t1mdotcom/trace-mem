@@ -31,6 +31,7 @@ private func tmpURL() -> URL {
     #expect(l.settings.hotkey == HotkeyBinding(keyCode: 14, modifiers: 1966080, isModifierKey: false, mode: .toggle))
     #expect(l.settings.cleanupTimeoutMs == 3000)
     #expect(!l.settings.feedbackSounds && !l.settings.errorNotifications) // added in T30, both default off
+    #expect(l.settings.historyEnabled) // added in T35, default on
 }
 
 /// Values the user set explicitly survive the default change (sounds and notifications off by default).
@@ -39,6 +40,14 @@ private func tmpURL() -> URL {
     try #"{"provider":"apple","feedbackSounds":true,"errorNotifications":true}"#.write(to: tmp, atomically: true, encoding: .utf8)
     let l = Settings.load(from: tmp)
     #expect(l.settings.feedbackSounds && l.settings.errorNotifications && l.warning == nil)
+}
+
+@Test func historySwitchRoundTrips() throws {
+    let tmp = tmpURL()
+    var s = Settings()
+    s.historyEnabled = false
+    try s.save(to: tmp)
+    #expect(Settings.load(from: tmp).settings.historyEnabled == false)
 }
 
 @Test func feedbackSwitchesRoundTrip() throws {

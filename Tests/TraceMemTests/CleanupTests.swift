@@ -47,3 +47,27 @@ func codexProviderRunsAgainstInstalledCLI() async {
     #expect(r.failure == nil, "\(r.failure?.description ?? "")")
     #expect(r.text != "ähm also das ist halt ein test komma oder")
 }
+
+/// F14: no user MCP servers, hooks, settings files, slash commands, tools or session files; model from settings.
+@Test func claudeStartsWithoutUserConfigAndTools() {
+    let args = Cleanup.claudeArguments(instructions: "p", model: nil)
+    #expect(args.firstIndex(of: "--model").map { args[$0 + 1] } == "haiku")
+    #expect(args.firstIndex(of: "--setting-sources").map { args[$0 + 1] } == "")
+    #expect(args.firstIndex(of: "--tools").map { args[$0 + 1] } == "")
+    for flag in ["-p", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"] {
+        #expect(args.contains(flag))
+    }
+    #expect(args.last == "p") // prompt last, text on stdin
+    let sonnet = Cleanup.claudeArguments(instructions: "p", model: "sonnet")
+    #expect(sonnet.firstIndex(of: "--model").map { sonnet[$0 + 1] } == "sonnet")
+}
+
+/// Runs the real `claude` CLI (network, subscription) → opt-in: `TRACE_MEM_CLI_TESTS=1 swift test`.
+/// Catches flag drift that makes cleanup silently fall back to raw text.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TRACE_MEM_CLI_TESTS"] == "1"))
+func claudeProviderRunsAgainstInstalledCLI() async {
+    var s = Settings(); s.provider = .claude; s.cleanupTimeoutMs = 60_000
+    let r = await Cleanup.run("ähm also das ist halt ein test komma oder", terms: [], settings: s)
+    #expect(r.failure == nil, "\(r.failure?.description ?? "")")
+    #expect(r.text != "ähm also das ist halt ein test komma oder")
+}

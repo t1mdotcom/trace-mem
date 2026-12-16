@@ -20,7 +20,7 @@ final class IndicatorPanel: RecordingIndicator {
             case .cleanup: NSColor(srgbRed: 0.72, green: 0.55, blue: 1, alpha: 1)
             case .pasted: NSColor(srgbRed: 0.25, green: 1, blue: 0.62, alpha: 1)
             case .empty: dim
-            case .blocked: NSColor(srgbRed: 1, green: 0.72, blue: 0.28, alpha: 1)
+            case .blocked, .notPasted: NSColor(srgbRed: 1, green: 0.72, blue: 0.28, alpha: 1)
             case .failed: NSColor(srgbRed: 1, green: 0.30, blue: 0.30, alpha: 1)
             }
         }
@@ -227,7 +227,7 @@ final class IndicatorPanel: RecordingIndicator {
         case .pasted(let note):
             detailLabel.textColor = Palette.led(.transcribing)
             detailLabel.stringValue = note ?? ""
-        case .empty, .blocked, .failed:
+        case .empty, .blocked, .failed, .notPasted:
             detailLabel.stringValue = ""
         }
         renderText()

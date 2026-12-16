@@ -5,6 +5,8 @@ import Foundation
 struct MeetingResult: Equatable, Sendable {
     var file: URL
     var summaryNote: String?
+    /// The summary failed but the transcript is kept in memory: the panel offers "Wiederholen" (F10).
+    var canRetrySummary = false
 }
 
 /// What the meeting panel shows while recording: silent sources and lines written per source.
@@ -30,8 +32,8 @@ enum MeetingPanelState: Equatable, Sendable {
     case recording(MeetingLive)
     /// Stop pressed: the transcribers finish the last words.
     case finishing
-    /// The summary provider runs (up to `Cleanup.summaryTimeout`).
-    case summarizing
+    /// The summary provider runs (each request up to `Cleanup.summaryTimeout`); long meetings in parts (F10).
+    case summarizing(SummaryProgress)
     case done(MeetingResult)
 
     /// Header label, German, uppercase like the HUD.
@@ -51,7 +53,9 @@ enum MeetingPanelState: Equatable, Sendable {
         case .starting: "Mikrofon und Systemaudio werden geöffnet…"
         case .recording(let live): live.hint
         case .finishing: "Transkript wird abgeschlossen…"
-        case .summarizing: "Zusammenfassung läuft…"
+        case .summarizing(.whole): "Zusammenfassung läuft…"
+        case .summarizing(.part(let i, let n)): "Zusammenfassung: Teil \(i) von \(n)…"
+        case .summarizing(.merging): "Zusammenfassung: Teile werden zusammengeführt…"
         case .done(let r): r.summaryNote
         }
     }

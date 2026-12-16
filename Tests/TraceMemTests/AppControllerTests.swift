@@ -60,12 +60,20 @@ private struct FakeError: LocalizedError {
     private(set) var isRunning = false
     var onSilence: (SilenceChange) -> Void = { _ in }
     var onSegment: (TranscriptWriter.Segment) -> Void = { _ in }
-    var onSummaryStarted: () -> Void = {}
+    var onSummaryProgress: (SummaryProgress) -> Void = { _ in }
     var startError: Error?
     var stopError: Error?
-    /// `stop` reports the summary phase (a summary provider is set).
-    var summarizes = false
+    /// Steps each `summarize` reports (a summary provider is set), e.g. [.part(1, of: 2), .part(2, of: 2), .merging].
+    var summarySteps: [SummaryProgress] = []
+    /// Note of the first `summarize` (nil = summary written).
     var summaryNote: String?
+    /// Notes of later `summarize` calls ("Wiederholen"; nil entry = summary works now).
+    var retryNotes: [String?] = []
+    var summaryError: Error?
+    /// Holds `summarize` after its steps until `releaseSummary()` or until its task is cancelled.
+    var holdSummary = false
+    private(set) var summaries = 0
+    private(set) var cancelledSummaries = 0
     var starts = 0, stops = 0
     let file = URL(fileURLWithPath: "/tmp/meeting.md")
     /// Holds `start` until `releaseStart()` (stop pressed while mic and tap still open).
@@ -85,13 +93,28 @@ private struct FakeError: LocalizedError {
         startWaiters = []
     }
 
-    func stop(settings: Settings) async throws -> MeetingResult {
+    func stop() async throws -> URL {
         stops += 1
-        if summarizes { onSummaryStarted() }
         isRunning = false
         if let stopError { throw stopError }
-        return MeetingResult(file: file, summaryNote: summaryNote)
+        return file
     }
+
+    func summarize(settings: Settings) async throws -> MeetingResult {
+        summaries += 1
+        let first = summaries == 1
+        if let summaryError { throw summaryError }
+        summarySteps.forEach(onSummaryProgress)
+        while holdSummary, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+        if Task.isCancelled {
+            cancelledSummaries += 1
+            return MeetingResult(file: file, summaryNote: "Zusammenfassung übersprungen: abgebrochen", canRetrySummary: true)
+        }
+        let note = first ? summaryNote : (retryNotes.isEmpty ? nil : retryNotes.removeFirst())
+        return MeetingResult(file: file, summaryNote: note, canRetrySummary: note != nil)
+    }
+
+    func releaseSummary() { holdSummary = false }
 
     func levels(_ source: MeetingSource, at now: Double) -> [Float] { [] }
 
@@ -103,6 +126,8 @@ private struct FakeError: LocalizedError {
 @MainActor private final class FakeMeetingPanel: MeetingIndicator {
     var onStop: () -> Void = {}
     var onOpen: () -> Void = {}
+    var onRetry: () -> Void = {}
+    var onCancelSummary: () -> Void = {}
     /// nil = hidden.
     private(set) var state: MeetingPanelState?
     private(set) var states: [MeetingPanelState] = []
@@ -175,11 +200,22 @@ private struct FakeError: LocalizedError {
     var permissionAnswer: NotificationPermission = .granted
     private(set) var permissionRequests = 0
     private(set) var pasted: [String] = []
+    /// Next paste outcomes (default: pasted).
+    var pasteOutcomes: [PasteOutcome] = []
+    private(set) var copied: [String] = []
+    var frontmostApp: String? = "Notizen"
+    /// Contents of the fake `history.json`; nil = no file.
+    var historyFile: DictationHistory?
+    var historyLoadError: Error?
+    var historySaveError: Error?
+    private(set) var historyDeletes = 0
     private(set) var opened: [URL] = []
     private(set) var saved: [Settings] = []
     private(set) var errors: [String] = []
 
-    func resolveLocale(_ preferred: String?) async -> Locale { Locale(identifier: preferred ?? "de-DE") }
+    func resolveLocale(_ preferred: String?) async -> Locale { Locale(identifier: preferred ?? languages.system.identifier) }
+    var languages = SpeechLanguages(system: Locale(identifier: "de-DE"), installed: ["de-DE"])
+    func speechLanguages() async -> SpeechLanguages { languages }
 
     func loadVocabulary() throws -> Vocabulary {
         if let vocabularyError { throw vocabularyError }
@@ -190,7 +226,25 @@ private struct FakeError: LocalizedError {
         cleanupResult?(text) ?? (text, nil)
     }
 
-    func paste(_ text: String) async { pasted.append(text) }
+    func paste(_ text: String) async -> PasteOutcome {
+        let outcome = pasteOutcomes.isEmpty ? .pasted : pasteOutcomes.removeFirst()
+        if outcome == .pasted { pasted.append(text) } else { copied.append(text) }
+        return outcome
+    }
+    func copy(_ text: String) { copied.append(text) }
+    func frontmostAppName() -> String? { frontmostApp }
+    func loadHistory() throws -> DictationHistory {
+        if let historyLoadError { throw historyLoadError }
+        return historyFile ?? DictationHistory()
+    }
+    func saveHistory(_ history: DictationHistory) throws {
+        if let historySaveError { throw historySaveError }
+        historyFile = history
+    }
+    func deleteHistory() throws {
+        historyDeletes += 1
+        historyFile = nil
+    }
     func open(_ url: URL) { opened.append(url) }
 
     func save(_ settings: Settings) throws {
@@ -214,11 +268,14 @@ private struct FakeError: LocalizedError {
     let meetingPanel = FakeMeetingPanel()
     let tap = FakeTap()
     let capture = FakeCapture()
-    let env = FakeEnvironment()
+    let env: FakeEnvironment
     let controller: AppController
 
     /// Launched app with the speech model installed and, by default, all permissions: ready to dictate.
-    init(accessibility: Bool = true, _ configure: (inout Settings) -> Void = { _ in }) async {
+    /// `env` can be prepared before launch (e.g. an existing history file).
+    init(accessibility: Bool = true, env: FakeEnvironment = FakeEnvironment(),
+         _ configure: (inout Settings) -> Void = { _ in }) async {
+        self.env = env
         var settings = Settings()
         settings.provider = .none
         configure(&settings)
@@ -375,10 +432,10 @@ private struct FakeError: LocalizedError {
     h.dictation.assetErrors = [FakeError("offline")]
     h.controller.changeLocale("en-US")
     await h.controller.settle()
-    #expect(h.controller.status.title == "Blockiert – Sprachmodell: offline")
+    #expect(h.controller.status.title == "Blockiert – Sprachmodell Englisch: offline") // F8: names the language
 
     h.tap.pressOption()
-    #expect(h.indicator.state == .blocked("Sprachmodell: offline")) // V28: the press is answered on the HUD
+    #expect(h.indicator.state == .blocked("Sprachmodell Englisch: offline")) // V28: the press is answered on the HUD
     await h.controller.settle()
     #expect(h.dictation.starts == 0)
     #expect(h.dictation.assetInstalls == 3) // launch, locale change, retry
@@ -491,7 +548,7 @@ private struct FakeError: LocalizedError {
 
 @MainActor @Test func meetingPanelFollowsStartSegmentsStopAndSummary() async {
     let h = await Harness()
-    h.meeting.summarizes = true
+    h.meeting.summarySteps = [.whole]
     h.meeting.summaryNote = "Zusammenfassung übersprungen: Timeout"
     h.controller.toggleMeeting()
     #expect(h.meetingPanel.state == .starting)
@@ -509,8 +566,8 @@ private struct FakeError: LocalizedError {
     #expect(h.meetingPanel.state == .finishing)
     #expect(h.controller.isStoppingMeeting)
     await h.controller.settle()
-    let result = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: Timeout")
-    #expect(Array(h.meetingPanel.states.suffix(3)) == [.finishing, .summarizing, .done(result)])
+    let result = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: Timeout", canRetrySummary: true)
+    #expect(Array(h.meetingPanel.states.suffix(3)) == [.finishing, .summarizing(.whole), .done(result)])
     #expect(h.controller.status.phase == .idle)
     #expect(h.env.opened.isEmpty)
 
@@ -845,4 +902,314 @@ private struct FakeError: LocalizedError {
     h.tap.pressOption()
     await h.controller.settle()
     #expect(h.indicator.states.isEmpty)
+}
+
+// MARK: history "Letzte Diktate" (F6, V35)
+
+@MainActor @Test func dictationIsKeptInHistoryWithRawTextAndApp() async {
+    let h = await Harness { $0.provider = .apple }
+    h.env.vocabulary = Vocabulary(parsing: "TraceMem: trace mem")
+    h.env.cleanupResult = { text in (text + ".", nil) }
+    h.dictation.stopResult = .success("hallo trace mem")
+    await h.dictate()
+
+    let e = h.controller.history.entries.first
+    #expect(e?.raw == "hallo trace mem") // before vocabulary and cleanup
+    #expect(e?.text == "hallo TraceMem.")
+    #expect(e?.app == "Notizen")
+    #expect(e?.pasted == true)
+    #expect(h.env.historyFile == h.controller.history) // saved right away
+}
+
+@MainActor @Test func historyKeepsTheNewest20() async {
+    let h = await Harness()
+    for i in 1...22 {
+        h.dictation.stopResult = .success("diktat \(i)")
+        await h.dictate()
+    }
+    #expect(h.controller.history.entries.count == 20)
+    #expect(h.controller.history.entries.first?.text == "diktat 22")
+    #expect(h.controller.history.entries.last?.text == "diktat 3")
+}
+
+@MainActor @Test func historyIsLoadedAtLaunch() async {
+    var file = DictationHistory()
+    file.add(HistoryEntry(date: Date(), raw: "alt", text: "Alt."))
+    let env = FakeEnvironment()
+    env.historyFile = file
+    let h = await Harness(env: env)
+    #expect(h.controller.history == file)
+}
+
+@MainActor @Test func unreadableHistoryStartsEmptyAndSaysSo() async {
+    let env = FakeEnvironment()
+    env.historyLoadError = HistoryStore.Failure.unreadable
+    let h = await Harness(env: env)
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.controller.status.notice == "Verlauf nicht lesbar (Datei beschädigt) – neu begonnen")
+}
+
+@MainActor @Test func historyOffStoresNothingAndDeletesTheFile() async {
+    var file = DictationHistory()
+    file.add(HistoryEntry(date: Date(), raw: "alt", text: "Alt."))
+    let env = FakeEnvironment()
+    env.historyFile = file
+    let h = await Harness(env: env) { $0.historyEnabled = false }
+    #expect(h.env.historyFile == nil) // left over from before it was switched off
+    #expect(h.controller.history.entries.isEmpty)
+
+    h.dictation.stopResult = .success("geheim")
+    await h.dictate()
+    #expect(h.env.pasted == ["geheim"])
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+}
+
+@MainActor @Test func switchingHistoryOffClearsItAndClearDeletes() async {
+    let h = await Harness()
+    h.dictation.stopResult = .success("eins")
+    await h.dictate()
+    #expect(h.env.historyFile != nil)
+
+    h.controller.clearHistory() // menu "Verlauf löschen"
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+
+    await h.dictate()
+    h.controller.settings.historyEnabled = false // menu switch
+    #expect(h.controller.history.entries.isEmpty)
+    #expect(h.env.historyFile == nil)
+    #expect(h.env.saved.last?.historyEnabled == false)
+}
+
+@MainActor @Test func historySaveFailureIsShownButPasteHappens() async {
+    let h = await Harness()
+    h.env.historySaveError = FakeError("Volume voll")
+    h.dictation.stopResult = .success("text")
+    await h.dictate()
+    #expect(h.env.pasted == ["text"])
+    #expect(h.controller.status.notice == "Verlauf nicht gespeichert: Volume voll")
+    #expect(h.indicator.state == .pasted(note: "Verlauf nicht gespeichert: Volume voll"))
+}
+
+@MainActor @Test func failedPasteLeavesTextOnClipboardAndInHistory() async {
+    let h = await Harness()
+    h.env.pasteOutcomes = [.notPasted("Kein Textfeld aktiv")]
+    h.dictation.stopResult = .success("wichtig")
+    await h.dictate()
+
+    #expect(h.env.pasted.isEmpty)
+    #expect(h.env.copied == ["wichtig"])
+    #expect(h.indicator.state == .notPasted("Kein Textfeld aktiv – Text liegt in der Zwischenablage und im Verlauf"))
+    #expect(h.controller.history.entries.first?.pasted == false)
+    #expect(h.controller.status.notice == "Nicht eingefügt: Kein Textfeld aktiv")
+    #expect(h.controller.status.phase == .idle)
+    #expect(h.env.errors == ["paste skipped: Kein Textfeld aktiv"]) // V25: no text in the log
+}
+
+@MainActor @Test func failedPasteWithHistoryOffNamesOnlyTheClipboard() async {
+    let h = await Harness { $0.historyEnabled = false }
+    h.env.pasteOutcomes = [.notPasted("App reagiert nicht")]
+    h.dictation.stopResult = .success("wichtig")
+    await h.dictate()
+    #expect(h.indicator.state == .notPasted("App reagiert nicht – Text liegt in der Zwischenablage"))
+}
+
+@MainActor @Test func historyEntryCanBeCopiedAndPastedAgain() async {
+    let h = await Harness { $0.provider = .apple }
+    h.env.cleanupResult = { _ in ("Hallo.", nil) }
+    h.dictation.stopResult = .success("ähm hallo")
+    await h.dictate()
+    let id = h.controller.history.entries[0].id
+
+    h.controller.copyHistoryEntry(id)
+    h.controller.copyHistoryEntry(id, raw: true)
+    #expect(h.env.copied == ["Hallo.", "ähm hallo"])
+
+    h.controller.pasteHistoryEntry(id)
+    await h.controller.settle()
+    #expect(h.env.pasted == ["Hallo.", "Hallo."])
+    #expect(h.indicator.state == .pasted(note: nil))
+    #expect(h.controller.history.entries.count == 1) // pasting again adds no entry
+
+    h.env.pasteOutcomes = [.notPasted("Kein Textfeld aktiv")]
+    h.controller.pasteHistoryEntry(id)
+    await h.controller.settle()
+    #expect(h.indicator.state == .notPasted("Kein Textfeld aktiv – Text liegt in der Zwischenablage"))
+}
+
+@MainActor @Test func historyPasteWaitsUntilNoDictationRuns() async {
+    let h = await Harness()
+    h.dictation.stopResult = .success("eins")
+    await h.dictate()
+    let id = h.controller.history.entries[0].id
+    h.tap.pressOption()
+    h.controller.pasteHistoryEntry(id) // recording: ignored
+    await h.controller.settle()
+    #expect(h.env.pasted == ["eins"])
+    h.tap.releaseOption()
+    await h.controller.settle()
+}
+
+// MARK: language (F8)
+
+@MainActor @Test func modelDownloadNamesTheLanguage() async {
+    let h = await Harness()
+    h.dictation.onAssetProgress(0.4)
+    #expect(h.controller.status.title == "Blockiert – Sprachmodell Deutsch lädt 40%")
+    h.tap.pressOption()
+    #expect(h.indicator.state == .blocked("Sprachmodell Deutsch lädt 40%"))
+    h.tap.releaseOption()
+    await h.controller.settle()
+}
+
+@MainActor @Test func languagesAreLookedUpForTheMenu() async {
+    let env = FakeEnvironment()
+    let region = RegionSuggestion(regionName: "Deutschland", locale: Locale(identifier: "de-DE"))
+    env.languages = SpeechLanguages(system: Locale(identifier: "en-US"), regionSuggestion: region, installed: ["en-US"])
+    let h = await Harness(env: env)
+    #expect(h.controller.languages?.system == Locale(identifier: "en-US"))
+    #expect(h.controller.languages?.regionSuggestion == region)
+    #expect(h.controller.status.notice == nil)
+
+    h.controller.changeLocale("de-DE") // menu "Region Deutschland: Deutsch verwenden" sets it explicitly
+    await h.controller.settle()
+    #expect(h.controller.settings.locale == "de-DE")
+    #expect(h.env.saved.last?.locale == "de-DE")
+}
+
+@MainActor @Test func systemLanguageWithoutSpeechModelSaysWhichIsUsed() async {
+    let env = FakeEnvironment()
+    env.languages = SpeechLanguages(system: Locale(identifier: "de-DE"), unsupportedPreferred: "Klingonisch")
+    let h = await Harness(env: env)
+    #expect(h.controller.status.notice == "Keine Spracherkennung für Klingonisch – Deutsch aktiv")
+
+    let explicit = await Harness(env: env) { $0.locale = "en-US" } // an explicit choice needs no hint
+    #expect(explicit.controller.status.notice == nil)
+}
+
+// MARK: long summaries (F10)
+
+@MainActor @Test func longSummaryReportsEachPartToThePanel() async {
+    let h = await Harness()
+    h.meeting.summarySteps = [.part(1, of: 3), .part(2, of: 3), .part(3, of: 3), .merging]
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    #expect(Array(h.meetingPanel.states.suffix(6)) == [
+        .finishing, .summarizing(.part(1, of: 3)), .summarizing(.part(2, of: 3)), .summarizing(.part(3, of: 3)),
+        .summarizing(.merging), .done(MeetingResult(file: h.meeting.file)),
+    ])
+    #expect(MeetingPanelState.summarizing(.part(2, of: 3)).message == "Zusammenfassung: Teil 2 von 3…")
+}
+
+@MainActor @Test func failedSummaryCanBeRetriedFromThePanel() async {
+    let h = await Harness()
+    h.meeting.summaryNote = "Zusammenfassung übersprungen: Apple-Intelligence-Modell lädt noch"
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    let failed = MeetingResult(file: h.meeting.file, summaryNote: h.meeting.summaryNote, canRetrySummary: true)
+    #expect(h.meetingPanel.state == .done(failed))
+
+    h.meeting.summarySteps = [.whole]
+    h.meeting.retryNotes = [nil] // model ready now
+    h.meetingPanel.onRetry()
+    h.meetingPanel.onRetry() // ⊥ second run
+    await h.controller.settle()
+    #expect(h.meeting.summaries == 2)
+    #expect(Array(h.meetingPanel.states.suffix(2)) == [.summarizing(.whole), .done(MeetingResult(file: h.meeting.file))])
+
+    h.meetingPanel.onRetry() // nothing left to retry
+    await h.controller.settle()
+    #expect(h.meeting.summaries == 2)
+}
+
+// MARK: background summary (review #7): the next meeting and dictation never wait for it
+
+@MainActor @Test func dictationWorksWhileTheSummaryRuns() async {
+    let h = await Harness()
+    h.meeting.summarySteps = [.part(1, of: 4)]
+    h.meeting.holdSummary = true
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    while h.meetingPanel.state != .summarizing(.part(1, of: 4)) { await Task.yield() }
+
+    #expect(h.controller.status.phase == .idle)
+    #expect(!h.controller.isStoppingMeeting) // menu item enabled
+    h.dictation.stopResult = .success("während der Zusammenfassung")
+    h.tap.pressOption()
+    #expect(h.controller.status.phase == .recording)
+    #expect(h.meetingPanel.state == .summarizing(.part(1, of: 4))) // the panel keeps the summary
+
+    h.meeting.releaseSummary()
+    h.tap.releaseOption()
+    await h.controller.settle()
+    #expect(h.env.pasted == ["während der Zusammenfassung"])
+    #expect(h.meetingPanel.state == .done(MeetingResult(file: h.meeting.file)))
+}
+
+@MainActor @Test func nextMeetingStartsAtOnceAndCancelsTheSummary() async {
+    let h = await Harness()
+    h.meeting.summarySteps = [.whole]
+    h.meeting.holdSummary = true
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    while h.meetingPanel.state != .summarizing(.whole) { await Task.yield() }
+
+    h.controller.toggleMeeting() // back-to-back meeting
+    #expect(h.controller.status.phase == .meeting)
+    #expect(h.meetingPanel.state == .starting)
+    h.meeting.releaseSummary() // a summary that was not cancelled would finish now
+    await h.controller.settle()
+    #expect(h.meeting.starts == 2)
+    #expect(h.meeting.cancelledSummaries == 1)
+    #expect(h.meetingPanel.state == .recording(MeetingLive())) // the cancelled summary leaves the new meeting's panel alone
+    #expect(!h.meetingPanel.states.contains { if case .done = $0 { true } else { false } })
+}
+
+@MainActor @Test func cancelledSummaryOffersRetry() async {
+    let h = await Harness()
+    h.meeting.summarySteps = [.part(2, of: 9)]
+    h.meeting.holdSummary = true
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    while h.meetingPanel.state != .summarizing(.part(2, of: 9)) { await Task.yield() }
+
+    h.meetingPanel.onCancelSummary()
+    await h.controller.settle()
+    let cancelled = MeetingResult(file: h.meeting.file, summaryNote: "Zusammenfassung übersprungen: abgebrochen", canRetrySummary: true)
+    #expect(h.meetingPanel.state == .done(cancelled))
+
+    h.meeting.holdSummary = false
+    h.meeting.retryNotes = [nil]
+    h.meetingPanel.onRetry()
+    await h.controller.settle()
+    #expect(h.meeting.summaries == 2)
+    #expect(h.meetingPanel.state == .done(MeetingResult(file: h.meeting.file)))
+}
+
+@MainActor @Test func retryOnAChangedFileKeepsItAndSaysWhy() async {
+    let h = await Harness()
+    h.meeting.summaryNote = "Zusammenfassung übersprungen: Timeout"
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+    h.controller.toggleMeeting()
+    await h.controller.settle()
+
+    h.meeting.summaryError = FakeError("Datei wurde inzwischen geändert")
+    h.tap.pressOption() // a dictation runs meanwhile and must not be touched
+    h.meetingPanel.onRetry()
+    await h.controller.settle()
+    let reason = "Zusammenfassung nicht geschrieben: Datei wurde inzwischen geändert"
+    #expect(h.meetingPanel.state == .done(MeetingResult(file: h.meeting.file, summaryNote: reason)))
+    #expect(h.controller.status.notice == reason)
+    #expect(h.controller.status.phase == .recording)
+    h.tap.releaseOption()
+    await h.controller.settle()
 }
