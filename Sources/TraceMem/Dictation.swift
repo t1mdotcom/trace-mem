@@ -18,7 +18,7 @@ final class Dictation: DictationEngine {
 
     private var transcriber: SpeechTranscriber?
     private var analyzer: SpeechAnalyzer?
-    private var provider: CaptureInputSequenceProvider?
+    private var capture: MicCapture?
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var pumpTask: Task<Void, Never>?
     private var resultsTask: Task<String, Error>?
@@ -66,20 +66,21 @@ final class Dictation: DictationEngine {
             guard let mic = MicSelection.device(preferredUID: inputDeviceUID) else {
                 throw NSError(domain: "trace-mem", code: 1, userInfo: [NSLocalizedDescriptionKey: "Kein Mikrofon gefunden"])
             }
-            let provider = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: [transcriber])
+            let capture = try MicCapture(device: mic)
+            self.capture = capture // teardown stops it if a later step fails
+            var feed = AnalyzerFeed(try await AnalyzerInputConverter.converter(compatibleWith: [transcriber]))
 
             // Own stream so stop() can end input deterministically (finalizeAndFinishThroughEndOfInput needs an end).
             let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
             inputContinuation = cont
             spectrum.reset()
             pumpTask = Task { [spectrum] in
-                do {
-                    for try await input in provider.analyzerInputs {
-                        if Task.isCancelled { break }
-                        spectrum.ingest((input as PCMBufferCarrier).buffer) // reads only, input goes on unchanged
-                        cont.yield(input)
-                    }
-                } catch { Diag.error("input pump: \(error)") }
+                for await chunk in capture.buffers {
+                    if Task.isCancelled { break }
+                    spectrum.ingest(chunk.buffer) // reads our own copy; the analyzer gets inputs built from it (V27, V41)
+                    for input in feed.convert(chunk.buffer).inputs { cont.yield(input) }
+                }
+                for input in feed.flush() { cont.yield(input) }
                 cont.finish()
             }
 
@@ -95,11 +96,10 @@ final class Dictation: DictationEngine {
                 return final + volatile
             }
             try await analyzer.start(inputSequence: stream)
-            if !provider.captureSession.isRunning { provider.captureSession.startRunning() }
+            capture.start()
 
             self.transcriber = transcriber
             self.analyzer = analyzer
-            self.provider = provider
             state = .recording
         } catch {
             teardown()
@@ -111,9 +111,8 @@ final class Dictation: DictationEngine {
     func stop() async throws -> String {
         guard state == .recording, let analyzer, let resultsTask else { return "" }
         state = .finalizing
-        provider?.captureSession.stopRunning()
-        pumpTask?.cancel()
-        inputContinuation?.finish()
+        capture?.stop()      // ends the chunk stream: the pump converts what is left, flushes and ends the input
+        await pumpTask?.value
         defer { teardown() }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         return try await resultsTask.value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,13 +128,11 @@ final class Dictation: DictationEngine {
     }
 
     private func teardown() {
-        provider?.captureSession.stopRunning()
+        capture?.stop()
         pumpTask?.cancel()
         inputContinuation?.finish()
-        transcriber = nil; analyzer = nil; provider = nil
+        transcriber = nil; analyzer = nil; capture = nil
         inputContinuation = nil; pumpTask = nil; resultsTask = nil
         state = .idle
     }
 }
-
-extension AnalyzerInput: PCMBufferCarrier {}
