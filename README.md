@@ -12,7 +12,8 @@ Zweiter Modus: Meeting-Transkription. Mikrofon und System-Audio werden parallel 
 4. Nach dem Loslassen wird der erkannte Text über die Zwischenablage und ein synthetisches ⌘V eingefügt. Der vorherige Inhalt der Zwischenablage wird danach wiederhergestellt. Ist erkennbar kein Ziel da (kein Fenster mit Fokus, App reagiert nicht), sendet die App kein ⌘V, lässt den Text in der Zwischenablage und meldet „Nicht eingefügt“.
 5. Optionale Textkorrektur (Füllwörter, Interpunktion, gesprochene Befehle wie "neuer Absatz"). Standard ist Apples on-device Modell über das `FoundationModels`-Framework, alternativ `claude -p` oder `codex exec` als Subprozess mit dem bestehenden Abo-Login der CLI. Schlägt der Schritt fehl oder dauert er länger als das Timeout, wird der Rohtext eingefügt und der Grund steht in der Statuszeile.
 6. Eigenes Wörterbuch für Projektbegriffe (z. B. "Clintview"), siehe [Wörterbuch](#wörterbuch).
-7. Verlauf **Letzte Diktate** im Menü: die letzten 20 Diktate (korrigierter Text und Rohtext, Uhrzeit, Ziel-App) mit **Erneut einfügen**, **Kopieren** und **Rohtext kopieren**. Gespeichert nur lokal in `~/Library/Application Support/trace-mem/history.json` (nur für den eigenen Benutzer lesbar, Rechte 0600), nie im Log und nicht im Time-Machine-Backup (die Datei ist vom Backup ausgenommen). **Verlauf löschen** leert ihn, der Schalter **Verlauf speichern** schaltet ihn ganz ab und löscht die Datei.
+7. Verlauf **Letzte Diktate** im Menü: die letzten Diktate (Standard 20, einstellbar 5 bis 50; korrigierter Text und Rohtext, Uhrzeit, Ziel-App) mit **Erneut einfügen**, **Kopieren** und **Rohtext kopieren**. Gespeichert nur lokal in `~/Library/Application Support/trace-mem/history.json` (nur für den eigenen Benutzer lesbar, Rechte 0600), nie im Log und nicht im Time-Machine-Backup (die Datei ist vom Backup ausgenommen). **Verlauf löschen** leert ihn; in den Einstellungen lässt er sich ganz abschalten, dann wird die Datei gelöscht.
+8. Einstellungsfenster (**Einstellungen…** im Menü oder ⌘,) für alles, was nicht ständig gebraucht wird, siehe [Einstellungen](#einstellungen).
 
 ## Meetings transkribieren
 
@@ -44,7 +45,7 @@ Während des Meetings schwebt oben rechts ein kleines Panel im Stil des Aufnahme
 
 - Laufzeit, je ein LED-Equalizer für **Ich** (Mikrofon) und **Andere** (System-Audio) mit der Zahl der bisher geschriebenen Zeilen, Knopf **Stopp**.
 - Hört eine Quelle 30 Sekunden lang nichts, wird ihr Streifen gedimmt und darunter steht ein Hinweis, z. B. „Andere: noch kein Ton – Systemaudio-Freigabe prüfen“.
-- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s je Anfrage, höchstens 10 min insgesamt), bei langen Meetings „Zusammenfassung: Teil 3 von 12…“ und „Teile werden zusammengeführt…“. Die Datei mit dem Transkript ist da schon fertig: Während die Zusammenfassung läuft, gehen Diktat und das nächste Meeting sofort. **Abbrechen** im Panel oder ein neues Meeting bricht die Zusammenfassung ab. Am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung (z. B. „Apple-Intelligence-Modell lädt noch“ oder „abgebrochen“) und dann **Wiederholen**, **Datei öffnen** und Schließen. Wiederholen schreibt die Zusammenfassung nachträglich in die Datei, solange sie seitdem niemand geändert hat.
+- Nach dem Stopp: „Transkript wird abgeschlossen…“, dann bei gewähltem Provider „Zusammenfassung läuft…“ mit Fortschritt gegen das Zeitlimit (90 s je Anfrage; insgesamt mindestens 10 min, bei langen Meetings 2 min je Teil, höchstens 1 h), bei langen Meetings „Zusammenfassung: Teil 3 von 12…“ und „Teile werden zusammengeführt…“. Reißt Apple Intelligence das Gesamtlimit, rät der Hinweis, unter Einstellungen → Korrektur Claude oder Codex für die Zusammenfassung zu wählen. Die Datei mit dem Transkript ist da schon fertig: Während die Zusammenfassung läuft, gehen Diktat und das nächste Meeting sofort. **Abbrechen** im Panel oder ein neues Meeting bricht die Zusammenfassung ab. Am Ende „Fertig“ mit Dateiname, ggf. Grund für eine übersprungene Zusammenfassung (z. B. „Apple-Intelligence-Modell lädt noch“ oder „abgebrochen“) und dann **Wiederholen**, **Datei öffnen** und Schließen. Wiederholen schreibt die Zusammenfassung nachträglich in die Datei, solange sie seitdem niemand geändert hat.
 - Das Panel lässt sich mit der Maus verschieben (die Position bleibt gespeichert) und mit **−** auf die Kopfzeile minimieren. Bei „Bewegung reduzieren“ gibt es keine Überblendungen und nur einfache Pegel.
 
 Hinweise:
@@ -52,7 +53,7 @@ Hinweise:
 - Beim ersten Meeting fragt macOS nach **Systemaudio aufnehmen**. Die Freigabe steht unter Datenschutz & Sicherheit → Bildschirm- und Systemaudioaufnahme. Ohne Freigabe liefert macOS stumme Nullen statt eines Fehlers. Kommt 30 Sekunden lang kein Ton (auch wenn gar keine Puffer ankommen), warnt die App in der Statuszeile, bis wieder etwas zu hören ist; dasselbe gilt für ein stummes Mikrofon.
 - Über Lautsprecher hört das Mikrofon auch die anderen Teilnehmer, dann tauchen Sätze doppelt auf. Mit Kopfhörern ist die Trennung sauber.
 - Keine Sprecher-Erkennung innerhalb einer Quelle. Alle Gegenstellen heißen `Andere`.
-- Sprache im Menü unter **Sprache** wählen. Standard ist „System“, siehe [Bedienung](#bedienung).
+- Sprache im Menü unter **Sprache** oder im Einstellungsfenster wählen. Standard ist „System“, siehe [Einstellungsfenster](#einstellungsfenster).
 - Zum Skripten: `notifyutil -p dev.theinemann.trace-mem.meeting` schaltet den Meeting-Modus um.
 
 ## Voraussetzungen
@@ -73,7 +74,7 @@ Die App ist selbstsigniert und nicht notarisiert, Gatekeeper blockt den ersten S
 xattr -dr com.apple.quarantine /Applications/trace-mem.app
 ```
 
-Danach im Menubar-Menü Mikrofon und Bedienungshilfen erlauben.
+Danach Mikrofon und Bedienungshilfen erlauben: Das Menü zeigt fehlende Berechtigungen an, Einstellungen → Berechtigungen zeigt alle.
 
 ## Bauen und starten
 
@@ -89,13 +90,14 @@ Das Projekt ist ein reines SwiftPM-Paket. `Package.swift` lässt sich direkt in 
 
 ### Code-Signatur und Berechtigungen
 
-Die App braucht zwei Berechtigungen, beide werden im Menubar-Menü angezeigt und lassen sich dort anfordern:
+Die App braucht diese Berechtigungen. Fehlen Mikrofon oder Bedienungshilfen, steht ein Eintrag zum Erteilen im Menü; Einstellungen → Berechtigungen zeigt alle mit Status:
 
 | Berechtigung | Wofür |
 |---|---|
 | Mikrofon | Aufnahme |
 | Bedienungshilfen | Globaler Hotkey (CGEvent-Tap) und Einfügen per ⌘V |
 | Systemaudio aufnehmen | Meeting-Modus, wird beim ersten Meeting abgefragt |
+| Mitteilungen | optional: Fehler als Mitteilung, abgefragt beim Einschalten von „Mitteilung bei Fehlern“ |
 
 macOS bindet die Freigabe für Bedienungshilfen an die Code-Signatur. Eine Ad-hoc-Signatur ändert sich bei jedem Build, die Freigabe wird dann still ungültig. `scripts/bundle.sh` signiert deshalb mit einem selbstsignierten Zertifikat namens `trace-mem dev`, wenn es im Login-Keychain liegt, sonst ad-hoc. Einmalig anlegen:
 
@@ -109,7 +111,7 @@ rm key.pem dev.p12
 
 Falls die Freigabe trotzdem hängt: `tccutil reset Accessibility dev.theinemann.trace-mem`, App neu starten, erneut erteilen.
 
-Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht mit dem Namen der Sprache in der Statuszeile des Menüs (z. B. „Sprachmodell Deutsch lädt 40 %“), bis dahin ist die Aufnahme blockiert.
+Beim ersten Start lädt macOS das Sprachmodell für die eingestellte Sprache. Der Fortschritt steht mit dem Namen der Sprache in der Statuszeile des Menüs (z. B. „Sprachmodell Deutsch lädt 40 %“) und unter Einstellungen → Sprache, bis dahin ist die Aufnahme blockiert.
 
 ## Bedienung
 
@@ -117,18 +119,27 @@ Alles läuft über das Menubar-Icon (Wellenform):
 
 - **Statuszeile**: Bereit, Aufnahme, Transkribiere, Korrigiere, Meeting läuft. Ist etwas schiefgegangen, steht der Grund dahinter und das Icon zeigt ein Warnzeichen; der nächste Hotkey-Druck funktioniert trotzdem. „Blockiert“ erscheint nur, solange eine Berechtigung oder das Sprachmodell fehlt.
 - **Meeting aufnehmen / beenden**: siehe oben.
-- **Hotkey ändern…**: öffnet ein Fenster mit der aktuellen Belegung als Tastenkappen. Einzelner Modifier (z. B. rechte ⌥), Kombination (z. B. ⌥ Leertaste) oder eine Taste (z. B. F5). Esc, „Abbrechen“ oder der Schließen-Knopf lassen die Belegung unverändert, ⌘Q und ⌘W sind gesperrt.
-- **Modus**: Halten zum Sprechen oder Drücken für Start/Stopp.
-- **Sprache**: System, Deutsch oder English. „System“ nimmt die erste Sprache aus der Liste der bevorzugten Sprachen (Systemeinstellungen → Allgemein → Sprache & Region), für die es ein Spracherkennungsmodell gibt, und zeigt sie an, z. B. „System (Englisch)“. Die Region allein schaltet die Sprache nie um: Bei englischem macOS mit Region Deutschland steht zusätzlich „Region Deutschland: Deutsch verwenden“ im Menü. Ist für eine Sprache noch kein Modell installiert, steht „Modell nicht installiert“ dahinter; beim Auswählen lädt macOS es.
-- **Mikrofon**: Automatisch (eingebautes Mikrofon bevorzugt) oder ein festes Gerät. Ist das gewählte Gerät abgesteckt, steht es als „(nicht verbunden)“ in der Liste und aufgenommen wird mit dem automatisch gewählten Mikrofon. Virtuelle Geräte (Teams, Zoom, Aggregate) stehen in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten und die Wiedergabe leidet.
-- **Textkorrektur**: Apple Intelligence (on-device), Claude CLI, Codex CLI oder Aus.
-- **Meeting-Zusammenfassung**: eigener Provider oder "Wie Textkorrektur".
-- **Wörterbuch bearbeiten…**: öffnet `vocabulary.txt` im Standard-Editor, legt die Datei beim ersten Mal mit Anleitung an.
-- **Töne bei Start und Stopp**, **Mitteilung bei Fehlern**: kurzer Systemton beim Start und Ende einer Aufnahme bzw. eine macOS-Mitteilung, wenn etwas schiefgeht. Beides ist anfangs aus und lässt sich hier einschalten. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option hier einschaltet, nie beim Start und nie mitten in einem Fehler. Ohne Erlaubnis steht ein Fehler nur im Panel.
-- **Berechtigungen**: Häkchen wenn erteilt, sonst Klick zum Anfordern. Die Systemaudio-Freigabe lässt sich nicht abfragen und ist nur ein Link in die Systemeinstellungen.
-- **Meetings-Ordner öffnen**, **Log öffnen**, Versionsnummer, **Beenden**.
+- **Letzte Diktate**: siehe oben.
+- **Sprache** und **Mikrofon**: schnelles Umschalten, dieselben Einträge wie im Einstellungsfenster (siehe dort).
+- Fehlt die Berechtigung für Mikrofon oder Bedienungshilfen, steht ein Eintrag „… fehlt – klicken zum Erteilen“ im Menü. Die Übersicht aller Berechtigungen ist im Einstellungsfenster.
+- **Log öffnen** direkt unter der Statuszeile, solange sie einen Fehlergrund nennt.
+- **Meetings-Ordner öffnen**, **Einstellungen…** (⌘,), **Beenden**.
 
 Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem Modifier-Hotkey eine weitere Taste gedrückt (z. B. ⌥L für „@“), bricht die Aufnahme ohne Einfügen ab und die Taste kommt normal an.
+
+### Einstellungsfenster
+
+Ein normales macOS-Einstellungsfenster mit Symbolleiste. Es kommt nach vorn, ohne dass die App ein Dock-Icon bekommt, folgt hell/dunkel und der Akzentfarbe und ist mit VoiceOver bedienbar. Jede Änderung wird sofort gespeichert. Beim Schließen bekommt die App, die vorher vorne war, den Fokus zurück, damit das nächste Diktat dort landet.
+
+| Bereich | Inhalt |
+|---|---|
+| Allgemein | Hotkey als Tastenkappen, **Ändern…** öffnet das Fenster zum Aufnehmen einer neuen Taste (einzelner Modifier wie rechte ⌥, Kombination wie ⌥ Leertaste oder eine Taste wie F5; Esc, „Abbrechen“ oder Schließen lassen die Belegung, ⌘Q und ⌘W sind gesperrt). Modus Halten oder Drücken für Start und Stopp. **Töne bei Start und Stopp** und **Mitteilung bei Fehlern**, beide anfangs aus. Die Erlaubnis für Mitteilungen fragt macOS nur ab, wenn man die Option einschaltet, nie beim Start und nie mitten in einem Fehler; ohne Erlaubnis steht ein Fehler nur im Panel. |
+| Sprache | System, Deutsch oder English. „System“ nimmt die erste Sprache aus der Liste der bevorzugten Sprachen (Systemeinstellungen → Allgemein → Sprache & Region), für die es ein Spracherkennungsmodell gibt, und zeigt sie an, z. B. „System (Englisch)“. Die Region allein schaltet die Sprache nie um: Bei englischem macOS mit Region Deutschland gibt es den Knopf „Region Deutschland: Deutsch verwenden“. Fehlt ein Modell, steht „Modell nicht installiert“ dahinter; der Status des aktiven Modells steht darunter, mit **Laden** bzw. **Erneut versuchen**. Mikrofon: Automatisch (eingebautes bevorzugt) oder ein festes Gerät; ein abgestecktes Gerät steht als „(nicht verbunden)“ in der Liste, virtuelle Geräte (Teams, Zoom, Aggregate) in einem eigenen Abschnitt. Bluetooth-Mikros wie AirPods werden nie automatisch gewählt, weil sie sonst auf das schlechtere HFP-Profil umschalten. |
+| Korrektur | Textkorrektur (Apple Intelligence, Claude CLI, Codex CLI, Aus) und Meeting-Zusammenfassung („Wie Textkorrektur“ oder eigener Provider), Modell für die CLI-Provider, Zeitlimit. **Jetzt testen** schickt einen Beispieltext durch Wörterbuch und Korrektur und zeigt Ergebnis und Dauer oder den Grund, warum der Rohtext bliebe. Nichts wird eingefügt. Bei Claude und Codex gehen wie beim Diktat der Beispieltext und die Wörterbuch-Begriffe an die CLI. |
+| Wörterbuch | Liste der Begriffe aus `vocabulary.txt`: hinzufügen, bearbeiten (Doppelklick), entfernen, per Ziehen umsortieren oder A–Z sortieren, **Im Editor öffnen**. Siehe [Wörterbuch](#wörterbuch). |
+| Verlauf | Verlauf speichern an/aus, Anzahl (5, 10, 20, 50), wie viele gespeichert sind, **Löschen…**. |
+| Berechtigungen | Mikrofon, Bedienungshilfen, Systemaudio-Aufnahme und Mitteilungen mit Status und Knopf zum Erteilen bzw. in die Systemeinstellungen. Systemaudio lässt sich nicht abfragen; die App warnt, wenn ein Meeting 30 Sekunden lang nichts hört. Der Status aktualisiert sich, wenn man aus den Systemeinstellungen zurückkommt. |
+| Über | Version, **Meetings-Ordner öffnen**, **Log öffnen**, Projektseite. |
 
 ## Einstellungen
 
@@ -146,7 +157,8 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
   "inputDeviceName": null,
   "feedbackSounds": false,
   "errorNotifications": false,
-  "historyEnabled": true
+  "historyEnabled": true,
+  "historyLimit": 20
 }
 ```
 
@@ -158,14 +170,15 @@ Standard-Hotkey bis zur ersten Änderung: rechte ⌥ halten. Wird bei gehaltenem
 - `inputDeviceUID`: `uniqueID` eines Audio-Eingabegeräts. `null` nimmt das eingebaute Mikrofon, sonst den System-Standard. `inputDeviceName` merkt sich nur den Namen für die Anzeige, wenn das Gerät abgesteckt ist.
 - `feedbackSounds`, `errorNotifications`: Töne bei Start/Stopp und Mitteilung bei Fehlern, Standard `false`.
 - `historyEnabled`: Verlauf „Letzte Diktate“ in `history.json`, Standard `true`. `false` löscht die Datei und speichert nichts mehr.
+- `historyLimit`: wie viele Diktate der Verlauf behält, 1 bis 50, Standard 20. Ein kleinerer Wert löscht die ältesten sofort.
 
-Die Datei wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen schreibt nie; erst eine Änderung im Menü speichert. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
+Alles davon lässt sich im Einstellungsfenster ändern, die Datei bleibt das Format. Sie wird Feld für Feld gelesen: Fehlt ein Feld (ältere Datei), gilt sein Standardwert, alle anderen bleiben erhalten. Ein ungültiger Wert fällt allein auf den Standard zurück und wird in der Statuszeile genannt. Lesen und das Öffnen des Fensters schreiben nie; gespeichert wird nur, wenn sich ein Wert wirklich ändert. Ein Speicherfehler steht in der Statuszeile und oben im Einstellungsfenster. Ist die Datei gar nicht lesbar, sichert die App sie vor dem ersten Speichern als `settings.json.broken`.
 
 ## Wörterbuch
 
 Apples `SpeechTranscriber` kennt keine Projektbegriffe und nimmt auch keine Vokabelliste an (das kann nur der ältere `DictationTranscriber`, der im Test deutlich schlechter erkannte). Deshalb korrigiert trace-mem den erkannten Text nach der Transkription.
 
-`~/Library/Application Support/trace-mem/vocabulary.txt`, ein Begriff pro Zeile, `#` für Kommentare. Änderungen gelten ab dem nächsten Diktat, ohne Neustart.
+`~/Library/Application Support/trace-mem/vocabulary.txt`, ein Begriff pro Zeile, `#` für Kommentare. Änderungen gelten ab dem nächsten Diktat, ohne Neustart. Bearbeiten im Einstellungsfenster unter **Wörterbuch** oder in jedem Texteditor. Das Fenster ändert nur die Zeilen, die man bearbeitet: Kommentare, Leerzeilen und die übrigen Einträge bleiben, wie sie sind. Hat ein Editor die Datei inzwischen geändert, überschreibt das Fenster sie nicht, sondern lädt sie neu und bittet, die Änderung zu wiederholen.
 
 ```
 Kubernetes
@@ -200,12 +213,17 @@ Sources/TraceMem/
   SpectrumFeed+PCM.swift  liest Samples aus AVAudioPCMBuffer für das Spektrum
   Injector.swift          Pasteboard-Snapshot, Ziel-Prüfung (Accessibility), ⌘V, Restore
   PasteTarget.swift       Regeln, wann ⌘V sicher ins Leere ginge, testbar
-  DictationHistory.swift  Verlauf der letzten 20 Diktate, history.json mit Rechten 0600, testbar
+  DictationHistory.swift  Verlauf der letzten Diktate (Anzahl einstellbar), history.json mit Rechten 0600, testbar
   SpeechLanguage.swift    Wahl der Sprache für „System“ aus den bevorzugten Sprachen, Regions-Hinweis, testbar
   MicSelection.swift      Mikrofonwahl: Nutzer → eingebaut → Standard
   Cleanup.swift           Text-Cleanup und Meeting-Zusammenfassung: Apple FoundationModels / claude / codex
   Summarizer.swift        Zusammenfassung langer Meetings in Teilen (Map-Reduce), Prompts je Sprache, testbar
   Vocabulary.swift        Wörterbuch: vocabulary.txt parsen, Fehlerkennungen durch Begriffe ersetzen
+  VocabularyDocument.swift vocabulary.txt zeilengenau bearbeiten (Kommentare bleiben), Schreiben nur ohne fremde Änderung, testbar
+  SettingsModel.swift     View-Model des Einstellungsfensters ohne AppKit: Bindings auf AppController und Settings, testbar
+  SettingsWindow.swift    Einstellungsfenster: NSWindow mit Symbolleisten-Tabs, SwiftUI-Bereiche
+  SettingsViews.swift     SwiftUI-Bereiche Allgemein, Sprache, Korrektur, Wörterbuch, Verlauf, Berechtigungen, Über
+  SystemEnvironment+Settings.swift Geräte, Berechtigungen, Wörterbuch-Datei und Ordner für das Einstellungsfenster
   SystemAudioTap.swift    Core Audio Process Tap → PCM-Chunks
   MeetingSession.swift    Mikrofon + System-Tap → zwei Transcriber → TranscriptWriter
   MeetingClock.swift      Host-Zeit pro Quelle, Zeitachse über Lücken, Stille-Erkennung, testbar
@@ -245,4 +263,4 @@ Release-Builds laufen lokal, weil GitHub-Runner noch kein Xcode 27 haben. Notari
 
 ## Nicht im Umfang
 
-Cloud-STT, Whisper, Sprecher-Diarization innerhalb einer Audioquelle, Editor-Oberfläche fürs Wörterbuch, App-Store-Vertrieb, andere Plattformen.
+Cloud-STT, Whisper, Sprecher-Diarization innerhalb einer Audioquelle, App-Store-Vertrieb, andere Plattformen.

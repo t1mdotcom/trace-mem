@@ -28,8 +28,9 @@ enum Cleanup {
         case timeout, unavailable(String), process(String), implausible
         /// Input too long for the model's context window (Apple on-device); the summary splits it further.
         case tooLong
-        /// The whole (map-reduce) summary took longer than `summaryTotalTimeout`.
-        case totalTimeout
+        /// The whole (map-reduce) summary took longer than its `summaryTimeLimit`. `switchProvider`: the on-device
+        /// model was too slow; the note points to a CLI provider in the settings window.
+        case totalTimeout(minutes: Int, switchProvider: Bool = false)
         /// Stopped from the meeting panel or by the next meeting.
         case cancelled
         var description: String {
@@ -39,7 +40,9 @@ enum Cleanup {
             case .process(let msg): msg
             case .implausible: "Antwort unplausibel"
             case .tooLong: "Text zu lang für das Modell"
-            case .totalTimeout: "dauerte länger als \(Cleanup.summaryTotalTimeout.components.seconds / 60) min"
+            case .totalTimeout(let minutes, let switchProvider):
+                "dauerte länger als \(minutes) min"
+                    + (switchProvider ? ". Für lange Meetings unter Einstellungen → Korrektur Claude oder Codex für die Zusammenfassung wählen" : "")
             case .cancelled: "abgebrochen"
             }
         }
@@ -87,8 +90,9 @@ enum Cleanup {
 
     /// Longest one summary request may take; the meeting panel shows the elapsed time against it.
     static let summaryTimeout: Duration = .seconds(90)
-    /// Longest a whole summary (all parts and merges) may take. It runs in the background after the meeting.
-    static let summaryTotalTimeout: Duration = .seconds(600)
+    /// Longest a whole summary (all parts and merges) may take. It runs in the background after the meeting; long
+    /// meetings get more time (2 min per part, one request ≤ 90 s plus its share of the merges), at most 1 h.
+    static let summaryTimeLimit = SummaryTimeLimit(floor: .seconds(600), perPart: .seconds(120), cap: .seconds(3600))
 
     /// Above this many characters a CLI summary is chunked too (far below the claude|codex context windows).
     static let cliSummaryChars = 300_000
@@ -116,7 +120,7 @@ enum Cleanup {
         guard settings.provider != .none, !transcript.isEmpty else { return (nil, nil) }
         let summarizer = MapReduceSummarizer(maxChars: summaryChunkChars(for: settings.provider),
                                              prompts: SummaryPrompts(languageCode: languageCode),
-                                             totalLimit: summaryTotalTimeout)
+                                             totalLimit: summaryTimeLimit)
         do {
             let out = try await summarizer.run(transcript, progress: progress) { instructions, input in
                 try await withTimeout(summaryTimeout) {
@@ -128,6 +132,9 @@ enum Cleanup {
         } catch {
             // cancelled: Apple throws CancellationError, a terminated CLI exits non-zero; both count as cancelled
             if Task.isCancelled || error is CancellationError { return (nil, .cancelled) }
+            if case Failure.totalTimeout(let minutes, _) = error, settings.provider == .apple {
+                return (nil, .totalTimeout(minutes: minutes, switchProvider: true))
+            }
             if let f = error as? Failure { return (nil, f) }
             return (nil, .process(error.localizedDescription))
         }

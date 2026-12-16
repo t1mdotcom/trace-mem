@@ -40,7 +40,7 @@ final class SystemEnvironment: AppEnvironment {
 
     func frontmostAppName() -> String? { Injector.frontmostAppName }
 
-    func loadHistory() throws -> DictationHistory { try HistoryStore.load() }
+    func loadHistory(limit: Int) throws -> DictationHistory { try HistoryStore.load(limit: limit) }
 
     func saveHistory(_ history: DictationHistory) throws { try HistoryStore.save(history) }
 

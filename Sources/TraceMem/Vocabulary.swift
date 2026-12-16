@@ -28,17 +28,20 @@ struct Vocabulary: Equatable, Sendable {
 
     /// One term per line, `#` comments, optional `Term: variant, variant`.
     init(parsing text: String) {
-        entries = text.split(whereSeparator: \.isNewline).compactMap { line in
-            let line = line.trimmingCharacters(in: .whitespaces)
-            guard !line.hasPrefix("#") else { return nil }
-            let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            let term = parts[0].trimmingCharacters(in: .whitespaces)
-            guard !term.isEmpty else { return nil }
-            let variants = parts.count < 2 ? [] : parts[1].split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            return Entry(term: term, variants: variants)
-        }
+        entries = text.split(whereSeparator: \.isNewline).compactMap { Self.entry(line: $0) }
+    }
+
+    /// The entry a line of `vocabulary.txt` holds; nil for comments, blank lines and lines without a term.
+    static func entry<S: StringProtocol>(line: S) -> Entry? {
+        let line = line.trimmingCharacters(in: .whitespacesAndNewlines) // "\r" of a CRLF file edited line by line
+        guard !line.hasPrefix("#") else { return nil }
+        let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let term = parts[0].trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { return nil }
+        let variants = parts.count < 2 ? [] : parts[1].split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return Entry(term: term, variants: variants)
     }
 
     /// Missing file → empty vocabulary. Any other read error throws (V18).

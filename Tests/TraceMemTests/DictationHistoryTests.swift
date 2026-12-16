@@ -12,8 +12,8 @@ private func entry(_ text: String, raw: String? = nil) -> HistoryEntry {
 
 @Test func historyKeepsNewestFirstAndDropsTheOldest() {
     var h = DictationHistory()
-    for i in 1...(DictationHistory.limit + 3) { h.add(entry("t\(i)")) }
-    #expect(h.entries.count == DictationHistory.limit)
+    for i in 1...(DictationHistory.defaultLimit + 3) { h.add(entry("t\(i)")) }
+    #expect(h.entries.count == DictationHistory.defaultLimit)
     #expect(h.entries.first?.text == "t23")
     #expect(h.entries.last?.text == "t4")
     h.clear()
@@ -28,7 +28,7 @@ private func entry(_ text: String, raw: String? = nil) -> HistoryEntry {
     #expect(h.entries[0].raw.count == DictationHistory.maxChars)
     // a file with more entries than the limit (older version, hand-edited) is cut on load
     let many = (1...30).map { entry("x\($0)") }
-    #expect(DictationHistory(many).entries.count == DictationHistory.limit)
+    #expect(DictationHistory(many).entries.count == DictationHistory.defaultLimit)
 }
 
 @Test func historyFileRoundTripsWithOwnerOnlyPermissions() throws {
@@ -109,4 +109,23 @@ private func entry(_ text: String, raw: String? = nil) -> HistoryEntry {
     #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .noValue) == "Kein Textfeld aktiv")
     #expect(PasteTarget.blocker(focusedElement: .timeout, focusedWindow: nil) == "App reagiert nicht")
     #expect(PasteTarget.blocker(focusedElement: .noValue, focusedWindow: .timeout) == "App reagiert nicht")
+}
+
+/// Settings window "Anzahl": a smaller limit drops the oldest at once; loading keeps the configured number.
+@Test func historyLimitCanChange() throws {
+    var h = DictationHistory(limit: 50)
+    for i in 1...30 { h.add(entry("t\(i)")) }
+    #expect(h.entries.count == 30) // above the default 20
+    h.setLimit(5)
+    #expect(h.entries.map(\.text) == ["t30", "t29", "t28", "t27", "t26"])
+    h.add(entry("t31"))
+    #expect(h.entries.count == 5 && h.entries.first?.text == "t31")
+
+    var big = DictationHistory(limit: 50)
+    for i in 1...30 { big.add(entry("x\(i)")) }
+    let url = tmpURL()
+    try HistoryStore.save(big, to: url)
+    #expect(try HistoryStore.load(from: url, limit: 50).entries.count == 30)
+    #expect(try HistoryStore.load(from: url, limit: 10).entries.first?.text == "x30")
+    #expect(try HistoryStore.load(from: url, limit: 10).entries.count == 10)
 }

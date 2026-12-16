@@ -51,3 +51,15 @@ private func ids(_ l: Locale?) -> String? { l.map(SpeechLanguage.id) }
     #expect(ids(l.system) == "de-DE")
     #expect(l.unsupportedPreferred == "Japanisch")
 }
+
+/// Menu and settings window share the entries: "System (<Sprache>)", missing models, custom locale, region entry.
+@Test func languageChoicesNameSystemMissingModelsAndRegion() {
+    let l = SpeechLanguage.languages(preferred: ["en-US"], region: "DE", supported: supported,
+                                     installed: [Locale(identifier: "en_US")])
+    #expect(SpeechLanguage.choices(languages: l, locale: nil).map(\.title)
+            == ["System (Englisch)", "Deutsch – Modell nicht installiert", "English"])
+    #expect(SpeechLanguage.choices(languages: nil, locale: nil).first == LanguageChoice(title: "System", id: nil))
+    #expect(SpeechLanguage.choices(languages: l, locale: "de-AT").last == LanguageChoice(title: "Deutsch – Modell nicht installiert", id: "de-AT"))
+    #expect(SpeechLanguage.regionChoice(languages: l, locale: nil) == LanguageChoice(title: "Region Deutschland: Deutsch verwenden", id: "de-DE"))
+    #expect(SpeechLanguage.regionChoice(languages: l, locale: "en-US") == nil) // only offered while "System" is chosen
+}

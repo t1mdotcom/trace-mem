@@ -16,19 +16,34 @@ struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
 
 /// The newest dictations, newest first, bounded in count and per-entry size (I.history). Pure, tested.
 struct DictationHistory: Equatable, Sendable {
-    static let limit = 20
-    /// Longer texts are cut; keeps `history.json` small (≤ ~1 MB even with 20 long dictations).
+    static let defaultLimit = 20
+    /// Largest `Settings.historyLimit`; with `maxChars` it keeps `history.json` below `HistoryStore.maxFileBytes`.
+    static let maxLimit = 50
+    /// Longer texts are cut; keeps `history.json` small (≤ ~1 MB with 20 long dictations).
     static let maxChars = 8_000
 
     private(set) var entries: [HistoryEntry]
+    /// Entries kept (`Settings.historyLimit`).
+    private(set) var limit: Int
 
-    init(_ entries: [HistoryEntry] = []) {
-        self.entries = Array(entries.prefix(Self.limit)).map(Self.capped)
+    init(_ entries: [HistoryEntry] = [], limit: Int = defaultLimit) {
+        self.limit = limit
+        self.entries = Array(entries.prefix(limit)).map(Self.capped)
     }
 
     mutating func add(_ entry: HistoryEntry) {
         entries.insert(Self.capped(entry), at: 0)
-        if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
+        trim()
+    }
+
+    /// A smaller limit drops the oldest entries right away.
+    mutating func setLimit(_ limit: Int) {
+        self.limit = limit
+        trim()
+    }
+
+    private mutating func trim() {
+        if entries.count > limit { entries.removeLast(entries.count - limit) }
     }
 
     mutating func clear() { entries = [] }
@@ -46,8 +61,8 @@ struct DictationHistory: Equatable, Sendable {
 /// `history.json` next to the settings: owner read/write only (0600), written atomically, never logged (V25, V35).
 enum HistoryStore {
     static let url = Settings.directory.appendingPathComponent("history.json")
-    /// A file larger than this is not read (corrupt or not ours).
-    static let maxFileBytes = 2_000_000
+    /// A file larger than this is not read (corrupt or not ours). 50 entries × 2 × 8000 chars of 4-byte UTF-8 ≈ 3.2 MB.
+    static let maxFileBytes = 4_000_000
 
     enum Failure: Error, Equatable, LocalizedError {
         case tooLarge, unreadable
@@ -64,12 +79,12 @@ enum HistoryStore {
         var entries: [HistoryEntry]
     }
 
-    /// Missing file → empty. Removes temp files a crash during `save` left behind first.
-    static func load(from url: URL = HistoryStore.url) throws -> DictationHistory {
+    /// Missing file → empty. Removes temp files a crash during `save` left behind first. Keeps the newest `limit`.
+    static func load(from url: URL = HistoryStore.url, limit: Int = DictationHistory.defaultLimit) throws -> DictationHistory {
         removeLeftovers(of: url)
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) }
-        catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return DictationHistory() }
+        catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return DictationHistory(limit: limit) }
         defer { try? handle.close() }
         guard try handle.seekToEnd() <= UInt64(maxFileBytes) else { throw Failure.tooLarge }
         try handle.seek(toOffset: 0)
@@ -77,7 +92,7 @@ enum HistoryStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let file = try? decoder.decode(File.self, from: data) else { throw Failure.unreadable }
-        return DictationHistory(file.entries)
+        return DictationHistory(file.entries, limit: limit)
     }
 
     /// Writes a fresh 0600 file next to the target and renames it over the old one, so the content is never

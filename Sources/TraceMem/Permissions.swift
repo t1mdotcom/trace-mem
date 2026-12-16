@@ -2,18 +2,19 @@ import AVFoundation
 import ApplicationServices
 import AppKit
 
-/// V4: every permission has a visible state + a fix link. No silent fail.
+/// V4: every permission has a visible state + a fix link. No silent fail. Menu: an item while missing; settings
+/// window "Berechtigungen": all of them with their state.
 enum Permission: CaseIterable {
     case microphone
     case accessibility
-    /// System audio recording (Core Audio tap). Not queryable → shown as link only; silence means denied.
+    /// System audio recording (Core Audio tap). Not queryable → settings window link only; silence means denied.
     case systemAudio
 
     var title: String {
         switch self {
         case .microphone: "Mikrofon"
         case .accessibility: "Bedienungshilfen (Hotkey + Einfügen)"
-        case .systemAudio: "Systemaudio-Freigabe für Meetings öffnen…" // not queryable → link, no checkmark
+        case .systemAudio: "Systemaudio-Aufnahme"
         }
     }
 
