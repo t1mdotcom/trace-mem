@@ -72,6 +72,33 @@ private func entry(_ text: String, raw: String? = nil) -> HistoryEntry {
     try HistoryStore.delete(at: url)
 }
 
+/// A crash between creating the temp file and the rename leaves dictated text behind (review #7).
+@Test func leftoverTempFilesGoAtLaunchAndWhenTheHistoryIsDeleted() throws {
+    let url = tmpURL()
+    let dir = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    func leaveTemp() throws { try Data("diktat".utf8).write(to: dir.appendingPathComponent(".history.json.\(UUID()).tmp")) }
+    try Data("keep".utf8).write(to: dir.appendingPathComponent("settings.json")) // neighbours stay
+
+    try leaveTemp()
+    _ = try HistoryStore.load(from: url) // launch
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["settings.json"])
+
+    try HistoryStore.save(DictationHistory([entry("a")]), to: url)
+    try leaveTemp()
+    try HistoryStore.delete(at: url) // "Verlauf löschen" | switched off
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["settings.json"])
+}
+
+/// Time Machine must not keep dictations the user deleted; every save installs a new file (rename).
+@Test func historyFileIsExcludedFromBackupAfterEverySave() throws {
+    let url = tmpURL()
+    for text in ["a", "b"] {
+        try HistoryStore.save(DictationHistory([entry(text)]), to: url)
+        #expect(try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+}
+
 /// Only clear failures skip ⌘V; apps with little Accessibility (Electron) still get the paste.
 @Test func pasteIsSkippedOnlyWhenThereIsClearlyNoTarget() {
     #expect(PasteTarget.blocker(focusedElement: .value, focusedWindow: nil) == nil)

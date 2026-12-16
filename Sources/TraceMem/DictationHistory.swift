@@ -64,8 +64,9 @@ enum HistoryStore {
         var entries: [HistoryEntry]
     }
 
-    /// Missing file → empty.
+    /// Missing file → empty. Removes temp files a crash during `save` left behind first.
     static func load(from url: URL = HistoryStore.url) throws -> DictationHistory {
+        removeLeftovers(of: url)
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return DictationHistory() }
@@ -80,20 +81,24 @@ enum HistoryStore {
     }
 
     /// Writes a fresh 0600 file next to the target and renames it over the old one, so the content is never
-    /// readable by others, not even for a moment, and a crash leaves either the old or the new file.
+    /// readable by others, not even for a moment, and a crash leaves either the old or the new file. The file is
+    /// excluded from Time Machine; the flag is set on the temp file, so it is on the inode the rename installs.
     static func save(_ history: DictationHistory, to url: URL = HistoryStore.url) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(File(entries: history.entries))
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        var tmp = dir.appendingPathComponent("\(tempPrefix(of: url))\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             try handle.write(contentsOf: data)
             try handle.close()
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try tmp.setResourceValues(values)
             guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         } catch {
             try? FileManager.default.removeItem(at: tmp)
@@ -101,9 +106,23 @@ enum HistoryStore {
         }
     }
 
-    /// Missing file is fine.
+    /// Missing file is fine. Temp files of an interrupted `save` go too.
     static func delete(at url: URL = HistoryStore.url) throws {
+        removeLeftovers(of: url)
         do { try FileManager.default.removeItem(at: url) }
         catch let e as CocoaError where e.code == .fileNoSuchFile {}
+    }
+
+    private static func tempPrefix(of url: URL) -> String { ".\(url.lastPathComponent)." }
+
+    /// `.history.json.<uuid>.tmp` from a crash between create and rename (they hold dictated text).
+    private static func removeLeftovers(of url: URL) {
+        let dir = url.deletingLastPathComponent()
+        let prefix = tempPrefix(of: url)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return } // no folder yet
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(".tmp") {
+            do { try FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
+            catch { Diag.error("history: leftover temp file not removed: \(error.localizedDescription)") }
+        }
     }
 }
