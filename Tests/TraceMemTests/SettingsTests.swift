@@ -85,3 +85,18 @@ private func tmpURL() -> URL {
     try Settings().save(to: tmp)
     #expect(try String(contentsOf: backup, encoding: .utf8) == "not json")
 }
+
+/// Added for the settings window: old files get 20, values outside 1…50 fall back alone and are reported.
+@Test func historyLimitDefaultsAndValidates() throws {
+    let tmp = tmpURL()
+    try #"{"provider":"claude"}"#.write(to: tmp, atomically: true, encoding: .utf8)
+    #expect(Settings.load(from: tmp).settings.historyLimit == 20)
+    try #"{"provider":"claude","historyLimit":50}"#.write(to: tmp, atomically: true, encoding: .utf8)
+    #expect(Settings.load(from: tmp).settings.historyLimit == 50)
+    for bad in ["0", "500", "\"viele\""] {
+        try #"{"provider":"claude","historyLimit":\#(bad)}"#.write(to: tmp, atomically: true, encoding: .utf8)
+        let l = Settings.load(from: tmp)
+        #expect(l.settings.historyLimit == 20 && l.settings.provider == .claude)
+        #expect(l.warning?.contains("historyLimit") == true)
+    }
+}

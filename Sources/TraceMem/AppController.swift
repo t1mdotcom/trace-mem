@@ -94,8 +94,8 @@ enum SoundCue: Sendable { case start, stop }
     func copy(_ text: String)
     /// App that receives the next paste, for the history.
     func frontmostAppName() -> String?
-    /// `history.json` (I.history): missing → empty.
-    func loadHistory() throws -> DictationHistory
+    /// `history.json` (I.history): missing → empty. Keeps the newest `limit` entries.
+    func loadHistory(limit: Int) throws -> DictationHistory
     func saveHistory(_ history: DictationHistory) throws
     func deleteHistory() throws
     func open(_ url: URL)
@@ -114,6 +114,16 @@ enum SoundCue: Sendable { case start, stop }
 
 enum NotificationPermission: Sendable { case undetermined, granted, denied }
 
+/// Result of "Jetzt testen" in the settings window.
+struct CleanupTrial: Equatable, Sendable {
+    /// Sample after the vocabulary, as the provider received it.
+    var input: String
+    /// Cleaned text, or `input` when the provider failed (V2).
+    var output: String
+    var failure: Cleanup.Failure?
+    var seconds: Double
+}
+
 // MARK: controller
 
 /// Flow and state of the app without UI (V26): dictation start/stop, meeting start/stop, status (V19),
@@ -123,15 +133,21 @@ final class AppController {
     private(set) var status = AppStatus() {
         didSet { onChange() }
     }
+    /// Every assignment from the menu or the settings window lands here. V39: only a real change is saved and acted
+    /// on, so re-setting a value (a binding refresh, opening the window) never rewrites settings.json.
     var settings: Settings {
         didSet {
+            guard settings != oldValue else { return }
             if oldValue.hotkey != settings.hotkey { matcher = HotkeyMatcher(binding: settings.hotkey) }
             persistSettings()
             if !oldValue.errorNotifications, settings.errorNotifications { askForNotificationPermission() }
             if oldValue.historyEnabled, !settings.historyEnabled { clearHistory() } // V35: off = nothing kept
+            if oldValue.historyLimit != settings.historyLimit { applyHistoryLimit() }
             onChange()
         }
     }
+    /// Reason the last settings save failed (V24); nil after a successful save. The settings window shows it.
+    private(set) var settingsSaveError: String?
     /// Last dictations, newest first (menu "Letzte Diktate"); empty while the history is off.
     private(set) var history = DictationHistory() {
         didSet { onChange() }
@@ -168,7 +184,13 @@ final class AppController {
     private var matcher: HotkeyMatcher
     private var startTask: Task<Void, Never>?
     private var assetGeneration = 0
-    private var assetsInstalling = false
+    private var assetsInstalling = false {
+        didSet { onChange() }
+    }
+    /// The speech model for the current language is being checked or downloaded (settings window, V6).
+    var isInstallingModel: Bool { assetsInstalling }
+    /// Download progress 0…1 of that model; nil while only checking or when nothing downloads.
+    private(set) var modelProgress: Double?
     /// Language of the model being installed, for the progress text.
     private var installingLanguage = ""
     /// Async flows in progress, so `settle()` can wait for them.
@@ -186,10 +208,13 @@ final class AppController {
         self.capture = capture
         self.env = env
         matcher = HotkeyMatcher(binding: settings.hotkey)
+        history = DictationHistory(limit: settings.historyLimit)
 
         dictation.onUpdate = { [indicator] text in indicator.update(text: text) }
         dictation.onAssetProgress = { [unowned self] p in
-            if p < 1 { status.setBlocker(.model, "Sprachmodell \(installingLanguage) lädt \(Int(p * 100))%") }
+            guard p < 1 else { return }
+            modelProgress = p
+            status.setBlocker(.model, "Sprachmodell \(installingLanguage) lädt \(Int(p * 100))%")
         }
         meeting.onSilence = { [unowned self] change in meetingSilence(change) }
         meeting.onSegment = { [unowned self] segment in meetingSegment(segment) }
@@ -221,9 +246,39 @@ final class AppController {
     /// Transient problem from a menu action; shown in the status line, never blocks (V19).
     func showNotice(_ notice: String) { status.notice = notice }
 
+    /// Menu "Sprache" and the settings window; the same language again changes nothing (V39).
     func changeLocale(_ identifier: String?) {
+        guard identifier != settings.locale else { return }
         settings.locale = identifier
         installAssets()
+    }
+
+    /// Settings window "Modell laden" / "Erneut versuchen": installs the model of the current language (V6).
+    func installSpeechModel() {
+        guard !assetsInstalling else { return }
+        installAssets()
+    }
+
+    /// Menu "Mikrofon" and the settings window (V15). `connectedName` = name of the device if plugged in; a chosen
+    /// device keeps its saved name while unplugged, so it can still be listed as "(nicht verbunden)" (O7).
+    func selectMicrophone(uid: String?, connectedName: String?) {
+        var s = settings
+        s.inputDeviceName = connectedName ?? (uid != nil && uid == settings.inputDeviceUID ? settings.inputDeviceName : nil)
+        s.inputDeviceUID = uid
+        settings = s
+    }
+
+    /// Settings window "Jetzt testen": the sample through vocabulary and the current cleanup provider, like a
+    /// dictation but without paste, HUD or status change. Only text reaches a CLI provider (V1).
+    func tryCleanup(_ sample: String) async -> CleanupTrial {
+        let vocabulary = loadVocabulary()
+        let input = vocabulary.apply(to: sample)
+        let clock = ContinuousClock()
+        let start = clock.now
+        let r = await env.cleanup(input, terms: vocabulary.terms, settings: settings)
+        let elapsed = start.duration(to: clock.now).components
+        return CleanupTrial(input: input, output: r.text, failure: r.failure,
+                            seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
     }
 
     /// Waits until every async flow started so far, and those it starts, has finished.
@@ -243,12 +298,15 @@ final class AppController {
         return task
     }
 
-    /// V24: save errors show up in the status line.
+    /// V24: save errors show up in the status line and in the settings window.
     private func persistSettings() {
-        do { try env.save(settings) }
-        catch {
+        do {
+            try env.save(settings)
+            settingsSaveError = nil
+        } catch {
             env.logError("settings save: \(error)")
-            status.notice = "Einstellungen nicht gespeichert: \(error.localizedDescription)"
+            settingsSaveError = "Einstellungen nicht gespeichert: \(error.localizedDescription)"
+            status.notice = settingsSaveError
         }
     }
 
@@ -258,6 +316,7 @@ final class AppController {
         assetGeneration += 1
         let generation = assetGeneration
         assetsInstalling = true
+        modelProgress = nil
         spawn { [unowned self] in
             var reason: String?
             let locale = await env.resolveLocale(settings.locale)
@@ -268,6 +327,7 @@ final class AppController {
                 reason = "Sprachmodell \(SpeechLanguage.name(locale)): \(error.localizedDescription)"
             }
             guard generation == assetGeneration else { return } // superseded by a locale change
+            modelProgress = nil
             assetsInstalling = false
             status.setBlocker(.model, reason)
             await refreshLanguages()
@@ -379,7 +439,7 @@ final class AppController {
             deleteHistoryFile() // switched off in settings.json while the app was closed
             return
         }
-        do { history = try env.loadHistory() }
+        do { history = try env.loadHistory(limit: settings.historyLimit) }
         catch {
             env.logError("history load: \(error.localizedDescription)")
             status.notice = "Verlauf nicht lesbar (\(error.localizedDescription)) – neu begonnen"
@@ -389,11 +449,22 @@ final class AppController {
     private func remember(_ entry: HistoryEntry) {
         guard settings.historyEnabled else { return }
         history.add(entry)
+        saveHistory()
+    }
+
+    private func saveHistory() {
         do { try env.saveHistory(history) }
         catch {
             env.logError("history save: \(error.localizedDescription)")
             status.notice = "Verlauf nicht gespeichert: \(error.localizedDescription)"
         }
+    }
+
+    /// Settings window "Anzahl": a smaller limit drops the oldest entries from memory and file right away.
+    private func applyHistoryLimit() {
+        let before = history.entries.count
+        history.setLimit(settings.historyLimit)
+        if settings.historyEnabled, history.entries.count != before { saveHistory() }
     }
 
     /// Menu "Verlauf löschen" and switching the history off.

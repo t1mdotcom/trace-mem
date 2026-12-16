@@ -310,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let clear = actionItem("Verlauf löschen", #selector(clearHistory))
         clear.isEnabled = !controller.history.entries.isEmpty
         historyMenu.addItem(clear)
-        let toggle = actionItem("Verlauf speichern (lokal, letzte \(DictationHistory.limit))", #selector(toggleHistory))
+        let toggle = actionItem("Verlauf speichern (lokal, letzte \(settings.historyLimit))", #selector(toggleHistory))
         toggle.state = settings.historyEnabled ? .on : .off
         historyMenu.addItem(toggle)
         historyMenu.autoenablesItems = false

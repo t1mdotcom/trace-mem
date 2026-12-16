@@ -74,3 +74,35 @@ enum SpeechLanguage {
 
     private static let menuLocale = Locale(identifier: "de_DE")
 }
+
+/// One entry of the language menu and the settings picker; `id` nil = "System".
+struct LanguageChoice: Equatable, Sendable {
+    var title: String
+    var id: String?
+}
+
+extension SpeechLanguage {
+    /// "System (Englisch)" names the language "System" resolves to (O6, F8), never a raw identifier, then Deutsch,
+    /// English and a custom saved locale. Each entry says when its speech model is not installed yet.
+    static func choices(languages: SpeechLanguages?, locale: String?) -> [LanguageChoice] {
+        func suffix(_ id: String) -> String {
+            guard let languages, !languages.isInstalled(Locale(identifier: id)) else { return "" }
+            return " – Modell nicht installiert"
+        }
+        let system = languages.map { "System (\(name($0.system)))" + suffix(id($0.system)) } ?? "System"
+        var entries = [LanguageChoice(title: system, id: nil),
+                       LanguageChoice(title: "Deutsch" + suffix("de-DE"), id: "de-DE"),
+                       LanguageChoice(title: "English" + suffix("en-US"), id: "en-US")]
+        if let custom = locale, !["de-DE", "en-US"].contains(custom) { // e.g. set via the region entry
+            entries.append(LanguageChoice(title: name(Locale(identifier: custom)) + suffix(custom), id: custom))
+        }
+        return entries
+    }
+
+    /// With "System" chosen and a region language that differs (English macOS in Germany): an explicit entry for
+    /// that language. The region alone never switches it (V36).
+    static func regionChoice(languages: SpeechLanguages?, locale: String?) -> LanguageChoice? {
+        guard locale == nil, let region = languages?.regionSuggestion else { return nil }
+        return LanguageChoice(title: "Region \(region.regionName): \(name(region.locale)) verwenden", id: id(region.locale))
+    }
+}

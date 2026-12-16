@@ -31,6 +31,8 @@ struct Settings: Codable, Equatable, Sendable {
     var errorNotifications: Bool = false
     /// Keep the last dictations in `history.json` (menu "Letzte Diktate"). Off → nothing stored, file deleted.
     var historyEnabled: Bool = true
+    /// How many dictations the history keeps (1…`DictationHistory.maxLimit`); the settings window offers 5, 10, 20, 50.
+    var historyLimit: Int = DictationHistory.defaultLimit
 
     /// `~/Library/Application Support/trace-mem/`, created on first use.
     static let directory: URL = {
@@ -116,6 +118,8 @@ extension Settings {
         feedbackSounds = value(.feedbackSounds, feedbackSounds)
         errorNotifications = value(.errorNotifications, errorNotifications)
         historyEnabled = value(.historyEnabled, historyEnabled)
+        let limit = value(.historyLimit, historyLimit)
+        if (1...DictationHistory.maxLimit).contains(limit) { historyLimit = limit } else { issues?.keys.append("historyLimit") }
     }
 }
 
