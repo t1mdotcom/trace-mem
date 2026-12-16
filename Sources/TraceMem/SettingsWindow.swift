@@ -38,6 +38,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     let model: SettingsModel
     private(set) var window: NSWindow?
     private var tabs: NSTabViewController?
+    /// App that was in front before the window activated trace-mem; gets the focus back on close (next dictation).
+    private var previousApp: NSRunningApplication?
 
     init(model: SettingsModel) {
         self.model = model
@@ -47,6 +49,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func show(pane: SettingsPane? = nil) {
         let window = window ?? makeWindow()
         if let pane { select(pane) }
+        if !NSApp.isActive { // opened from the status menu: the user's app is still frontmost
+            let front = NSWorkspace.shared.frontmostApplication
+            previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -85,5 +91,23 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// Back from System Settings or a text editor: devices, permissions and the vocabulary file may have changed.
     func windowDidBecomeKey(_ notification: Notification) {
         Task { await model.reload() }
+    }
+
+    /// An accessory app without a window stays the active app, so the next dictation would find no focused field
+    /// ("Nicht eingefügt"). Hand the activation back to the app that was in front before. Not `NSApp.hide`: that
+    /// would also hide the meeting panel and the HUD.
+    func windowWillClose(_ notification: Notification) { handFocusBack() }
+
+    func windowDidMiniaturize(_ notification: Notification) { handFocusBack() }
+
+    private func handFocusBack() {
+        defer { previousApp = nil }
+        guard NSApp.isActive else { return } // the user already switched to another app
+        if let previous = previousApp, !previous.isTerminated {
+            NSApp.yieldActivation(to: previous)
+            previous.activate()
+        } else {
+            NSApp.deactivate()
+        }
     }
 }
