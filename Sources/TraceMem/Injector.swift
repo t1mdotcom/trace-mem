@@ -67,13 +67,19 @@ enum Injector {
     @MainActor
     private static func blocker() -> String? {
         let system = AXUIElementCreateSystemWide()
+        // on the system-wide element this is the process-wide default: back to the system default (0) afterwards
         AXUIElementSetMessagingTimeout(system, 0.3)
+        defer { AXUIElementSetMessagingTimeout(system, 0) }
+        let front = NSWorkspace.shared.frontmostApplication
         let element = lookup(system, "AXFocusedUIElement")
         var window: PasteTarget.Lookup?
-        if element == .noValue, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+        if element == .noValue, let pid = front?.processIdentifier {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.3)
             window = lookup(app, "AXFocusedWindow")
+        }
+        if element == .timeout || window == .timeout { // also apps with weak AX support: keep false positives visible
+            Diag.log("paste: AX timeout at \(front?.bundleIdentifier ?? "unknown app")") // V25: app id only
         }
         return PasteTarget.blocker(focusedElement: element, focusedWindow: window)
     }
