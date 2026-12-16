@@ -128,19 +128,31 @@ struct MapReduceSummarizer: Sendable {
     /// Largest input per request, in characters.
     var maxChars: Int
     var prompts: SummaryPrompts
+    /// Longest the whole run (all parts and merges) may take → `Cleanup.Failure.totalTimeout`; nil = no limit.
+    var totalLimit: Duration?
 
     /// `generate(instructions, input)` runs one model request; `Cleanup.Failure.tooLong` from it makes the input
-    /// split in half and retried (the char budget is an estimate of the token budget).
+    /// split in half and retried (the char budget is an estimate of the token budget). Cancelling the calling task
+    /// cancels the running request.
     func run(_ transcript: String,
-             progress: @Sendable (SummaryProgress) async -> Void,
-             generate: @Sendable (String, String) async throws -> String) async throws -> String {
+             progress: @escaping @Sendable (SummaryProgress) async -> Void,
+             generate: @escaping @Sendable (String, String) async throws -> String) async throws -> String {
+        guard let totalLimit else { return try await runParts(transcript, progress: progress, generate: generate) }
+        return try await Cleanup.withTimeout(totalLimit, error: .totalTimeout) {
+            try await runParts(transcript, progress: progress, generate: generate)
+        }
+    }
+
+    private func runParts(_ transcript: String,
+                          progress: @Sendable (SummaryProgress) async -> Void,
+                          generate: @Sendable (String, String) async throws -> String) async throws -> String {
         let chunks = TranscriptChunker.chunks(transcript, maxChars: maxChars)
         if chunks.count <= 1 {
             await progress(.whole)
             do { return try await generate(prompts.final(fromParts: false), transcript) }
             catch Cleanup.Failure.tooLong where maxChars > 1 { // estimate was too generous: go the long way
                 return try await MapReduceSummarizer(maxChars: max(1, min(maxChars, transcript.count) / 2), prompts: prompts)
-                    .run(transcript, progress: progress, generate: generate)
+                    .runParts(transcript, progress: progress, generate: generate)
             }
         }
         var partials: [String] = []

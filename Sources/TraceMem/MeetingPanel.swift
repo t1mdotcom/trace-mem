@@ -12,6 +12,7 @@ final class MeetingPanel: MeetingIndicator {
     var onStop: () -> Void = {}
     var onOpen: () -> Void = {}
     var onRetry: () -> Void = {}
+    var onCancelSummary: () -> Void = {}
 
     private typealias Palette = IndicatorPanel.Palette
     private static let margin: CGFloat = 18 // room for the glow around the device
@@ -36,6 +37,7 @@ final class MeetingPanel: MeetingIndicator {
     private let timeLabel = NSTextField(labelWithString: "")
     private var collapseButton: DeviceButton!
     private var stopButton: DeviceButton!
+    private var cancelButton: DeviceButton!
     private var closeButton: DeviceButton!
     private var openButton: DeviceButton!
     private var retryButton: DeviceButton!
@@ -106,8 +108,11 @@ final class MeetingPanel: MeetingIndicator {
         retryButton = DeviceButton(symbol: "arrow.clockwise", title: "WIEDERHOLEN", label: "Zusammenfassung wiederholen") { [weak self] in
             self?.onRetry()
         }
+        cancelButton = DeviceButton(symbol: "xmark.circle", title: "ABBRECHEN", label: "Zusammenfassung abbrechen") { [weak self] in
+            self?.onCancelSummary()
+        }
 
-        let header = NSStackView(views: [led, titleLabel, NSView(), timeLabel, collapseButton, stopButton, closeButton])
+        let header = NSStackView(views: [led, titleLabel, NSView(), timeLabel, collapseButton, stopButton, cancelButton, closeButton])
         header.orientation = .horizontal
         header.spacing = 8
         header.alignment = .centerY
@@ -261,6 +266,7 @@ final class MeetingPanel: MeetingIndicator {
         case .starting, .recording: stopButton.isHidden = false
         default: stopButton.isHidden = true
         }
+        if case .summarizing = state { cancelButton.isHidden = false } else { cancelButton.isHidden = true }
         if case .done(let r) = state {
             closeButton.isHidden = false
             doneRow.isHidden = false

@@ -127,3 +127,38 @@ private func run(_ text: String, maxChars: Int, model: FakeModel, language: Stri
             .run(transcript(lines: 20), progress: { _ in }, generate: gen)
     }
 }
+
+/// Each request has its own timeout, so many parts could run for many minutes: the whole run has a limit too (review #7).
+@Test func wholeSummaryStopsAtTheTotalLimit() async {
+    let calls = Mutex(0)
+    let slow: @Sendable (String, String) async throws -> String = { _, _ in
+        calls.withLock { $0 += 1 }
+        try await Task.sleep(for: .milliseconds(40)) // each part well within its own timeout
+        return "- Notiz"
+    }
+    let started = ContinuousClock.now
+    await #expect(throws: Cleanup.Failure.totalTimeout) {
+        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .milliseconds(150))
+            .run(transcript(lines: 100), progress: { _ in }, generate: slow)
+    }
+    #expect(ContinuousClock.now - started < .seconds(2))
+    #expect(calls.withLock { $0 } < TranscriptChunker.chunks(transcript(lines: 100), maxChars: 200).count)
+}
+
+/// "Abbrechen" in the panel and the next meeting cancel the summary task; the running request stops with it.
+@Test func cancellingTheTaskStopsTheSummary() async {
+    let calls = Mutex(0)
+    let slow: @Sendable (String, String) async throws -> String = { _, _ in
+        calls.withLock { $0 += 1 }
+        try await Task.sleep(for: .seconds(30))
+        return "- Notiz"
+    }
+    let task = Task {
+        try await MapReduceSummarizer(maxChars: 200, prompts: SummaryPrompts(languageCode: "de"), totalLimit: .seconds(60))
+            .run(transcript(lines: 100), progress: { _ in }, generate: slow)
+    }
+    while calls.withLock({ $0 }) == 0 { await Task.yield() }
+    task.cancel()
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(calls.withLock { $0 } == 1)
+}

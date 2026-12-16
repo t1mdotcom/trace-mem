@@ -28,12 +28,14 @@ struct HotkeyEvent: Equatable, Sendable {
     var onSilence: (SilenceChange) -> Void { get set }
     /// A final line of either source was transcribed.
     var onSegment: (TranscriptWriter.Segment) -> Void { get set }
-    /// Summary step after `stop` | `retrySummary`: whole transcript, part x of n, merging (F10).
+    /// Summary step during `summarize`: whole transcript, part x of n, merging (F10).
     var onSummaryProgress: (SummaryProgress) -> Void { get set }
     func start(locale: Locale, inputDeviceUID: String?) async throws
-    func stop(settings: Settings) async throws -> MeetingResult
-    /// Summarizes the last meeting again (its summary failed); rewrites the file unless it changed meanwhile.
-    func retrySummary(settings: Settings) async throws -> MeetingResult
+    /// Finalizes the transcript and writes the file without a summary; the transcript stays in memory.
+    func stop() async throws -> URL
+    /// Summary of the last stopped meeting, also for "Wiederholen"; rewrites the file unless it changed meanwhile.
+    /// Cancelling the calling task stops it: the file says so and the result offers a retry.
+    func summarize(settings: Settings) async throws -> MeetingResult
     /// Equalizer bands of `source` at monotonic time `now`; empty while no meeting runs (V27, V34).
     func levels(_ source: MeetingSource, at now: Double) -> [Float]
 }
@@ -54,6 +56,8 @@ struct HotkeyEvent: Equatable, Sendable {
     var onOpen: () -> Void { get set }
     /// "Wiederholen" button in the done state when the summary failed.
     var onRetry: () -> Void { get set }
+    /// "Abbrechen" button while summarizing.
+    var onCancelSummary: () -> Void { get set }
     func show(_ state: MeetingPanelState)
     func hide()
 }
@@ -136,7 +140,8 @@ final class AppController {
     private(set) var languages: SpeechLanguages? {
         didSet { onChange() }
     }
-    /// Meeting file is being finalized (summary can take a while); the menu item is disabled meanwhile.
+    /// Meeting transcript is being finalized; the menu item is disabled meanwhile. The summary runs afterwards in
+    /// the background (`summaryTask`) and blocks neither the next meeting nor a dictation.
     private(set) var isStoppingMeeting = false {
         didSet { onChange() }
     }
@@ -153,6 +158,10 @@ final class AppController {
     private var meetingLive = MeetingLive()
     /// Finished meeting shown in the panel until the file is opened or the panel closed.
     private var meetingResult: MeetingResult?
+    /// Background summary of the last meeting (F10); cancelled by the panel or the next meeting.
+    private var summaryTask: Task<Void, Never>?
+    /// Bumped whenever a summary is started or superseded, so a cancelled one leaves the panel alone.
+    private var summaryGeneration = 0
     private let hotkey: HotkeyEventSource
     private let capture: HotkeyCaptureUI
     private let env: AppEnvironment
@@ -184,10 +193,11 @@ final class AppController {
         }
         meeting.onSilence = { [unowned self] change in meetingSilence(change) }
         meeting.onSegment = { [unowned self] segment in meetingSegment(segment) }
-        meeting.onSummaryProgress = { [unowned self] p in if isStoppingMeeting { meetingPanel.show(.summarizing(p)) } }
+        meeting.onSummaryProgress = { [unowned self] p in if summaryTask != nil { meetingPanel.show(.summarizing(p)) } }
         meetingPanel.onStop = { [unowned self] in toggleMeeting() }
         meetingPanel.onOpen = { [unowned self] in openMeetingFile() }
         meetingPanel.onRetry = { [unowned self] in retrySummary() }
+        meetingPanel.onCancelSummary = { [unowned self] in summaryTask?.cancel() }
         hotkey.onEvent = { [unowned self] event in handleHotkey(event) }
     }
 
@@ -531,31 +541,41 @@ final class AppController {
         meetingResult = nil
     }
 
-    /// Panel button after a failed summary (model still loading, timeout, CLI error): try again with the current
-    /// provider. The meeting menu item stays disabled meanwhile. A thrown error (file changed meanwhile) keeps the
-    /// file, says why in the panel and the status line, and leaves a dictation that may run meanwhile alone.
+    /// Panel button after a failed or cancelled summary (model still loading, timeout, CLI error): try again with
+    /// the current provider, in the background like the first run.
     func retrySummary() {
-        guard let previous = meetingResult, previous.canRetrySummary, !isStoppingMeeting, status.phase != .meeting else { return }
-        isStoppingMeeting = true
-        spawn { [unowned self] in
-            defer { isStoppingMeeting = false }
-            do {
-                let result = try await meeting.retrySummary(settings: settings)
-                meetingResult = result
-                meetingPanel.show(.done(result))
-            } catch {
+        guard let previous = meetingResult, previous.canRetrySummary, summaryTask == nil, status.phase != .meeting else { return }
+        summarize(file: previous.file)
+    }
+
+    /// Runs the summary in the background and shows the result in the panel. A thrown error (file changed
+    /// meanwhile) keeps the file, says why in the panel and the status line, and leaves a dictation alone.
+    private func summarize(file: URL) {
+        summaryGeneration += 1
+        let generation = summaryGeneration
+        summaryTask = spawn { [unowned self] in
+            let result: MeetingResult
+            do { result = try await meeting.summarize(settings: settings) }
+            catch {
                 let reason = "Zusammenfassung nicht geschrieben: \(error.localizedDescription)"
                 env.logError(reason)
-                status.notice = reason
-                let kept = MeetingResult(file: previous.file, summaryNote: reason)
-                meetingResult = kept
-                meetingPanel.show(.done(kept))
+                if generation == summaryGeneration { status.notice = reason }
+                result = MeetingResult(file: file, summaryNote: reason)
             }
+            guard generation == summaryGeneration else { return } // superseded by a new meeting: the panel is its
+            summaryTask = nil
+            meetingResult = result
+            meetingPanel.show(.done(result))
         }
     }
 
     private func startMeeting() {
         guard status.canStart else { retryFailedModelInstall(); return } // V11
+        if let summaryTask { // the file already holds the transcript; it notes the cancelled summary
+            summaryTask.cancel()
+            self.summaryTask = nil
+            summaryGeneration += 1
+        }
         status.notice = nil
         status.phase = .meeting
         meetingLive = MeetingLive()
@@ -574,6 +594,7 @@ final class AppController {
         }
     }
 
+    /// The transcript is final once `stop` returns: meeting and dictation are free again while the summary runs.
     private func stopMeeting() {
         isStoppingMeeting = true
         meetingPanel.show(.finishing)
@@ -582,11 +603,11 @@ final class AppController {
             defer { isStoppingMeeting = false }
             guard status.phase == .meeting, meeting.isRunning else { return } // the start failed and said why
             do {
-                let result = try await meeting.stop(settings: settings)
-                meetingResult = result
-                meetingPanel.show(.done(result))
+                let file = try await meeting.stop()
                 status.notice = nil
                 status.phase = .idle
+                meetingResult = MeetingResult(file: file)
+                summarize(file: file)
             } catch {
                 meetingPanel.hide()
                 fail("Meeting: \(error.localizedDescription)")

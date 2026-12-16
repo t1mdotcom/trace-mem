@@ -13,7 +13,8 @@ final class MeetingSession: MeetingRecorder {
     var onSilence: (SilenceChange) -> Void = { _ in }
     var onSummaryProgress: (SummaryProgress) -> Void = { _ in }
 
-    /// Last finished meeting whose summary failed: kept in memory for `retrySummary` until the next start (F10).
+    /// Last stopped meeting whose summary is still missing: kept in memory for `summarize` until it succeeds or the
+    /// next meeting starts (F10).
     private struct Unsummarized {
         var writer: TranscriptWriter
         var ended: Date
@@ -121,8 +122,9 @@ final class MeetingSession: MeetingRecorder {
         }
     }
 
-    /// Finalizes both streams, writes summary (if provider set), returns the file. End time = stop, not summary end.
-    func stop(settings: Settings) async throws -> MeetingResult {
+    /// Finalizes both streams and writes the file without a summary. End time = stop. The transcript stays in
+    /// memory for `summarize`.
+    func stop() async throws -> URL {
         guard isRunning, fileURL != nil else { throw NSError(domain: "trace-mem", code: 2) }
         Diag.log("meeting stop")
         let ended = Date()
@@ -141,35 +143,43 @@ final class MeetingSession: MeetingRecorder {
         Diag.log("meeting: tasks done")
 
         var w = writer!
-        try w.finish(summary: nil, ended: ended)
-        let result = try await summarize(w, ended: ended, languageCode: languageCode, settings: settings)
+        writer = nil
         await teardown()
-        return result
+        try w.finish(summary: nil, ended: ended)
+        unsummarized = Unsummarized(writer: w, ended: ended, languageCode: languageCode, modified: Self.modified(w.url))
+        return w.url
     }
 
-    /// Panel "Wiederholen": the transcript is still in memory; the file is rewritten only if nobody changed it.
-    func retrySummary(settings: Settings) async throws -> MeetingResult {
-        guard !isRunning, let u = unsummarized else {
+    /// Summary of the last stopped meeting in its language (map-reduce for long meetings), progress to the panel;
+    /// also the panel's "Wiederholen". Rewrites the file only if nobody changed it since our write. Cancelling the
+    /// calling task stops the summary: the file says so and the result offers a retry.
+    func summarize(settings: Settings) async throws -> MeetingResult {
+        guard let u = unsummarized else {
             throw NSError(domain: "trace-mem", code: 3, userInfo: [NSLocalizedDescriptionKey: "kein Transkript mehr im Speicher"])
         }
-        guard Self.modified(u.writer.url) == u.modified else {
-            unsummarized = nil
-            throw NSError(domain: "trace-mem", code: 4, userInfo: [NSLocalizedDescriptionKey: "Datei wurde inzwischen geändert"])
-        }
-        return try await summarize(u.writer, ended: u.ended, languageCode: u.languageCode, settings: settings)
-    }
-
-    /// Summary in the meeting language (map-reduce for long meetings), progress to the panel, then the final file.
-    private func summarize(_ writer: TranscriptWriter, ended: Date, languageCode: String?, settings: Settings) async throws -> MeetingResult {
-        var w = writer
-        let s = await Cleanup.summarize(TranscriptWriter.body(w.written), languageCode: languageCode, settings: settings) { [weak self] p in
+        let unchanged = { Self.modified(u.writer.url) == u.modified }
+        let changed = NSError(domain: "trace-mem", code: 4, userInfo: [NSLocalizedDescriptionKey: "Datei wurde inzwischen geändert"])
+        guard unchanged() else { unsummarized = nil; throw changed }
+        let s = await Cleanup.summarize(TranscriptWriter.body(u.writer.written), languageCode: u.languageCode, settings: settings) { [weak self] p in
             await MainActor.run { self?.onSummaryProgress(p) }
+        }
+        let current = unsummarized?.writer.url == u.writer.url // else a newer meeting owns the slot
+        if s.text == nil, s.failure == nil { // no provider or empty transcript: the file is final as it is
+            if current { unsummarized = nil }
+            return MeetingResult(file: u.writer.url)
+        }
+        guard unchanged() else { // edited while the summary ran
+            if current { unsummarized = nil }
+            throw changed
         }
         let note = s.failure.map { "Zusammenfassung übersprungen: \($0.description)" }
         if let f = s.failure { Diag.error("summary skipped: \(f.description)") }
-        try w.finish(summary: s.text ?? note.map { "_\($0)_" }, ended: ended)
+        var w = u.writer
+        try w.finish(summary: s.text ?? note.map { "_\($0)_" }, ended: u.ended)
         let retry = s.failure != nil
-        unsummarized = retry ? Unsummarized(writer: w, ended: ended, languageCode: languageCode, modified: Self.modified(w.url)) : nil
+        if current {
+            unsummarized = retry ? Unsummarized(writer: w, ended: u.ended, languageCode: u.languageCode, modified: Self.modified(w.url)) : nil
+        }
         return MeetingResult(file: w.url, summaryNote: note, canRetrySummary: retry)
     }
 
