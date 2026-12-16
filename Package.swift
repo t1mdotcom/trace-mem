@@ -8,7 +8,8 @@ let package = Package(
         .executableTarget(
             name: "TraceMem",
             path: "Sources/TraceMem",
-            swiftSettings: [.swiftLanguageMode(.v6)]
+            // Deprecated API is an error: `AnalyzerInput.buffer` (deprecated in 27) trapped on macOS 27.3 (B25, V41).
+            swiftSettings: [.swiftLanguageMode(.v6), .treatWarning("DeprecatedDeclaration", as: .error)]
         ),
         .testTarget(name: "TraceMemTests", dependencies: ["TraceMem"]),
     ]

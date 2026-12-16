@@ -34,7 +34,7 @@ final class MeetingSession: MeetingRecorder {
     private var clock = MeetingClock(origin: 0)
     private var silence = SilenceMonitor()
     private var silenceTask: Task<Void, Never>?
-    private var micProvider: CaptureInputSequenceProvider?
+    private var micCapture: MicCapture?
     private var systemTap: SystemAudioTap?
     private var analyzers: [SpeechAnalyzer] = []
     private var continuations: [AsyncStream<AnalyzerInput>.Continuation] = []
@@ -72,47 +72,42 @@ final class MeetingSession: MeetingRecorder {
             guard let mic = MicSelection.device(preferredUID: inputDeviceUID) else {
                 throw NSError(domain: "trace-mem", code: 1, userInfo: [NSLocalizedDescriptionKey: "Kein Mikrofon gefunden"])
             }
-            let provider = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: [micT])
+            let capture = try MicCapture(device: mic)
+            micCapture = capture // teardown stops it if a later step fails
+            var micFeed = AnalyzerFeed(try await AnalyzerInputConverter.converter(compatibleWith: [micT]))
             let (micStream, micCont) = AsyncStream<AnalyzerInput>.makeStream()
             continuations.append(micCont)
             pumpTasks.append(Task { [weak self] in
-                do {
-                    for try await input in provider.analyzerInputs {
-                        if Task.isCancelled { break }
-                        self?.capturedMic(input)
-                        micCont.yield(input)
-                    }
-                } catch { Diag.error("mic pump: \(error)") }
+                for await chunk in capture.buffers {
+                    if Task.isCancelled { break }
+                    let (inputs, audio) = micFeed.convert(chunk.buffer)
+                    self?.capturedMic(chunk, audio: audio)
+                    for i in inputs { micCont.yield(i) }
+                }
+                for i in micFeed.flush() { micCont.yield(i) }
                 micCont.finish()
             })
             let micA = SpeechAnalyzer(modules: [micT])
             resultTasks.append(resultsTask(micT, source: .me))
             try await micA.start(inputSequence: micStream)
-            if !provider.captureSession.isRunning { provider.captureSession.startRunning() }
-            micProvider = provider
+            capture.start()
             analyzers.append(micA)
             Diag.log("meeting: mic running (\(mic.localizedName))")
 
             // --- "Andere": system audio tap
             let sysT = Self.makeTranscriber(locale)
             let tap = try SystemAudioTap()
-            let converter = try await AnalyzerInputConverter.converter(compatibleWith: [sysT])
+            var sysFeed = AnalyzerFeed(try await AnalyzerInputConverter.converter(compatibleWith: [sysT]))
             let (sysStream, sysCont) = AsyncStream<AnalyzerInput>.makeStream()
             continuations.append(sysCont)
-            let rate = tap.format.sampleRate
             pumpTasks.append(Task { [weak self] in
-                // The analyzer gets contiguous audio (silent gaps spliced out); the clock keeps the real times.
-                var sampleTime: AVAudioFramePosition = 0
                 for await chunk in tap.buffers {
                     if Task.isCancelled { break }
-                    self?.capturedSystem(chunk, audio: Double(sampleTime) / rate)
-                    do {
-                        let inputs = try converter.convert(chunk.buffer, at: AVAudioTime(sampleTime: sampleTime, atRate: rate))
-                        for i in inputs { sysCont.yield(i) }
-                    } catch { Diag.error("convert: \(error)") }
-                    sampleTime += AVAudioFramePosition(chunk.buffer.frameLength)
+                    let (inputs, audio) = sysFeed.convert(chunk.buffer)
+                    self?.capturedSystem(chunk, audio: audio)
+                    for i in inputs { sysCont.yield(i) }
                 }
-                for i in (try? converter.flush()) ?? [] { sysCont.yield(i) }
+                for i in sysFeed.flush() { sysCont.yield(i) }
                 sysCont.finish()
             })
             let sysA = SpeechAnalyzer(modules: [sysT])
@@ -139,7 +134,7 @@ final class MeetingSession: MeetingRecorder {
         let ended = Date()
         isRunning = false
         silenceTask?.cancel()
-        micProvider?.captureSession.stopRunning()
+        micCapture?.stop()
         systemTap?.stop()
         continuations.forEach { $0.finish() }
         pumpTasks.forEach { $0.cancel() }
@@ -213,15 +208,12 @@ final class MeetingSession: MeetingRecorder {
 
     // MARK: clock (V31) and silence (V32)
 
-    /// Mic buffers arrive right after they were captured: host time of the arrival = their last frame.
-    private func capturedMic(_ input: AnalyzerInput) {
-        let buffer = (input as PCMBufferCarrier).buffer
-        let given = input.bufferDuration.seconds
-        let duration = given.isFinite && given > 0 ? given : Double(buffer.frameLength) / buffer.format.sampleRate
-        let start = input.bufferStartTime?.seconds
-        let audio = clock.captured(.me, audio: start?.isFinite == true ? start : nil, duration: duration, at: .end(HostClock.now))
-        meters[.me]?.ingest(buffer)
-        heard(.me, peak: buffer.firstChannelPeak, audio: audio)
+    /// Mic chunks are stamped when they reach the capture queue: host time of the arrival = their last frame.
+    private func capturedMic(_ chunk: MicCapture.Chunk, audio: Double) {
+        let duration = Double(chunk.buffer.frameLength) / chunk.buffer.format.sampleRate
+        clock.captured(.me, audio: audio, duration: duration, at: .end(chunk.arrival))
+        meters[.me]?.ingest(chunk.buffer)
+        heard(.me, peak: chunk.buffer.firstChannelPeak, audio: audio)
     }
 
     /// System tap chunks carry the host time of their first frame.
@@ -288,12 +280,12 @@ final class MeetingSession: MeetingRecorder {
     private func teardown() async {
         silenceTask?.cancel()
         finishMeters()
-        micProvider?.captureSession.stopRunning()
+        micCapture?.stop()
         systemTap?.stop()
         continuations.forEach { $0.finish() }
         pumpTasks.forEach { $0.cancel() }
         resultTasks.forEach { $0.cancel() }
-        micProvider = nil; systemTap = nil; analyzers = []; continuations = []; pumpTasks = []; resultTasks = []
+        micCapture = nil; systemTap = nil; analyzers = []; continuations = []; pumpTasks = []; resultTasks = []
         silenceTask = nil
         isRunning = false
     }

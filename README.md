@@ -21,7 +21,7 @@ Menubar → **Meeting aufnehmen**. Zwei Quellen laufen parallel durch je einen e
 
 | Quelle | Label | Technik |
 |---|---|---|
-| Mikrofon | `Ich` | `CaptureInputSequenceProvider` (wie beim Diktat) |
+| Mikrofon | `Ich` | eigene `AVCaptureSession` (wie beim Diktat) |
 | System-Audio (Teams, Zoom, Browser…) | `Andere` | Core Audio Process Tap auf den gesamten Ausgabemix |
 
 **Meeting beenden** (Menü oder Stopp im Meeting-Panel) schreibt `~/Documents/trace-mem/<YYYY-MM-DD_HH-mm>.md` fertig; das Panel bietet die Datei danach mit **Datei öffnen** an. Gibt es den Namen schon (zweites Meeting in derselben Minute), heißt die Datei `<…>_2.md`; bestehende Dateien werden nie überschrieben. Während der Aufnahme wird jedes fertige Segment sofort angehängt, ein Absturz verliert höchstens die letzten Sekunden. Die Zeitstempel kommen aus der Systemuhr (Host-Zeit) seit Meeting-Start, auch wenn das System-Audio zwischendurch nichts liefert. Ich- und Andere-Zeilen stehen in der gesprochenen Reihenfolge; eine noch laufende Äußerung hält spätere Zeilen kurz zurück. Ist ein Provider für die Zusammenfassung gewählt, kommt am Ende ein Abschnitt "Zusammenfassung" dazu, geschrieben in der Sprache des Meetings. Lange Meetings werden dafür in Teilen zusammengefasst und danach zusammengeführt, weil Apples on-device Modell nur etwa 4000 Token auf einmal verarbeitet; Claude und Codex bekommen den Text in einem Stück, solange er unter 300 000 Zeichen bleibt.
@@ -58,7 +58,7 @@ Hinweise:
 
 ## Voraussetzungen
 
-- macOS 27 oder neuer, Apple Silicon. Grund: `CaptureInputSequenceProvider` aus dem Speech-Framework gibt es erst ab 27.
+- macOS 27 oder neuer, Apple Silicon. Grund: `AnalyzerInputConverter` aus dem Speech-Framework gibt es erst ab 27.
 - Xcode 27 (Beta reicht). `xcode-select -p` muss auf Xcode zeigen, sonst nutzt `scripts/bundle.sh` automatisch `/Applications/Xcode-beta.app`.
 - Für den Cleanup-Schritt: Apple Intelligence aktiviert (Standard) oder `claude` bzw. `codex` CLI eingeloggt.
 
@@ -82,9 +82,10 @@ Danach Mikrofon und Bedienungshilfen erlauben: Das Menü zeigt fehlende Berechti
 scripts/run.sh            # Debug-Build → build/trace-mem.app → open
 scripts/bundle.sh release # nur bauen und signieren
 swift test                # Unit-Tests
+TRACE_MEM_AUDIO_TESTS=1 swift test --filter MicCaptureTests # echtes Mikrofon + Sprachmodell de-DE, nur lokal
 ```
 
-GitHub Actions baut und testet jeden Pull Request und jeden Push auf `main` auf dem Runner `xcode-27` (`.github/workflows/ci.yml`). Bundle, Signatur und Release bleiben lokal.
+GitHub Actions baut und testet jeden Pull Request und jeden Push auf `main` auf dem Runner `xcode-27` (`.github/workflows/ci.yml`). Bundle, Signatur und Release bleiben lokal, ebenso die Tests mit echtem Mikrofon. Veraltete APIs brechen den Build ab (`Package.swift`).
 
 Das Projekt ist ein reines SwiftPM-Paket. `Package.swift` lässt sich direkt in Xcode öffnen, ein `.xcodeproj` gibt es absichtlich nicht.
 
