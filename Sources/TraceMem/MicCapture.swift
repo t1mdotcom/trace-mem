@@ -25,6 +25,8 @@ final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
     private let cont: AsyncStream<Chunk>.Continuation
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "dev.theinemann.trace-mem.mic", qos: .userInitiated)
+    /// Only touched on `queue`. A full stream (pump > ~2.5 s behind) drops audio; logged once per capture, not silently.
+    private var reportedDrop = false
 
     init(device: AVCaptureDevice) throws {
         (buffers, cont) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(256))
@@ -62,7 +64,10 @@ final class MicCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         let arrival = HostClock.now
         guard let pcm = Self.pcmBuffer(from: sampleBuffer) else { return }
-        cont.yield(Chunk(buffer: pcm, arrival: arrival))
+        if case .dropped = cont.yield(Chunk(buffer: pcm, arrival: arrival)), !reportedDrop {
+            reportedDrop = true
+            Diag.error("mic: pump > 2.5 s behind, oldest audio chunks dropped")
+        }
     }
 
     /// Owned copy of a linear PCM sample buffer in its own format (float or integer, interleaved or not); nil for an
